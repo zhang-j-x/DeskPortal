@@ -88,8 +88,56 @@ final class GlobalHotKeyManager {
 // MARK: - Live Drag Selection Overlay View
 
 private final class SelectionOverlayView: NSView {
+    private let badgeLabel: NSTextField = {
+        let tf = NSTextField(labelWithString: "")
+        tf.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+        tf.textColor = .white
+        tf.backgroundColor = NSColor(calibratedWhite: 0.08, alpha: 0.85)
+        tf.drawsBackground = true
+        tf.alignment = .center
+        tf.wantsLayer = true
+        tf.layer?.cornerRadius = 5
+        tf.layer?.masksToBounds = true
+        tf.isHidden = true
+        return tf
+    }()
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        addSubview(badgeLabel)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
     var selectionRect: NSRect = .zero {
-        didSet { needsDisplay = true }
+        didSet {
+            updateBadge()
+            needsDisplay = true
+        }
+    }
+
+    private func updateBadge() {
+        guard selectionRect.width > 1, selectionRect.height > 1 else {
+            badgeLabel.isHidden = true
+            return
+        }
+        badgeLabel.stringValue = " \(Int(selectionRect.width)) × \(Int(selectionRect.height)) "
+        badgeLabel.sizeToFit()
+        let badgeW = badgeLabel.frame.width + 8
+        let badgeH = badgeLabel.frame.height + 4
+
+        var badgeX = selectionRect.minX
+        var badgeY = selectionRect.maxY + 6
+        if badgeY + badgeH > bounds.maxY - 6 {
+            badgeY = max(bounds.minY + 6, selectionRect.minY - badgeH - 6)
+        }
+        if badgeX + badgeW > bounds.maxX - 6 {
+            badgeX = bounds.maxX - badgeW - 6
+        }
+        badgeLabel.frame = NSRect(x: badgeX, y: badgeY, width: badgeW, height: badgeH)
+        badgeLabel.isHidden = false
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -110,37 +158,6 @@ private final class SelectionOverlayView: NSView {
         NSColor.systemBlue.setStroke()
         border.lineWidth = 1.8
         border.stroke()
-
-        // Dimension badge (W × H)
-        let label = "\(Int(selectionRect.width)) × \(Int(selectionRect.height))"
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedSystemFont(ofSize: 11, weight: .semibold),
-            .foregroundColor: NSColor.white
-        ]
-        let textSize = (label as NSString).size(withAttributes: attrs)
-        let padX: CGFloat = 7
-        let padY: CGFloat = 3
-        let badgeW = textSize.width + padX * 2
-        let badgeH = textSize.height + padY * 2
-
-        var badgeX = selectionRect.minX
-        var badgeY = selectionRect.maxY + 6
-        if badgeY + badgeH > bounds.maxY - 6 {
-            badgeY = max(bounds.minY + 6, selectionRect.minY - badgeH - 6)
-        }
-        if badgeX + badgeW > bounds.maxX - 6 {
-            badgeX = bounds.maxX - badgeW - 6
-        }
-
-        let badgeRect = NSRect(x: badgeX, y: badgeY, width: badgeW, height: badgeH)
-        let badgePath = NSBezierPath(roundedRect: badgeRect, xRadius: 5, yRadius: 5)
-        NSColor(calibratedWhite: 0.08, alpha: 0.85).setFill()
-        badgePath.fill()
-
-        (label as NSString).draw(
-            at: NSPoint(x: badgeRect.minX + padX, y: badgeRect.minY + padY),
-            withAttributes: attrs
-        )
     }
 }
 
