@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct PortalView: View {
     @ObservedObject var store: FolderStore
     @ObservedObject private var clipboard = ClipboardStore.shared
+    @ObservedObject private var l10n = L10n.shared
     var onClosePortal: () -> Void
 
     @FocusState private var isSearchFocused: Bool
@@ -275,11 +276,11 @@ struct PortalView: View {
             }
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(store.isShowingClipboard ? "全局剪贴板" : store.currentURL.lastPathComponent)
+                Text(store.isShowingClipboard ? l10n.t("全局剪贴板", "Clipboard") : store.currentURL.lastPathComponent)
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .lineLimit(1)
                 Text(store.isShowingClipboard
-                     ? (clipboard.autoCapture ? "自动收集已开启 · ⌥D 随时呼出" : "按 Ctrl+V / ⌘V 手动贴入")
+                     ? (clipboard.autoCapture ? l10n.t("自动收集已开启 · ⌥D 随时呼出", "Auto-capture ON · ⌥D to summon") : l10n.t("按 Ctrl+V / ⌘V 手动贴入", "Press Ctrl+V / ⌘V to paste"))
                      : abbreviatedPath(store.currentURL.path))
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
@@ -327,55 +328,62 @@ struct PortalView: View {
                 }
 
                 Menu {
-                    Button("切换工作区根目录…") {
+                    Button(l10n.t("切换工作区根目录…", "Change Workspace Root…")) {
                         store.chooseRootFolderPanel()
                     }
-                    Button("将根目录散落文件移入 default") {
+                    Button(l10n.t("将根目录散落文件移入 default", "Move Loose Root Items to default")) {
                         store.moveRootLooseItemsToDefault()
                     }
-                    Button("在 Finder 中打开当前目录") {
+                    Button(l10n.t("在 Finder 中打开当前目录", "Open Current Folder in Finder")) {
                         store.openCurrentInFinder()
                     }
-                    Button("新建文件夹…") {
+                    Button(l10n.t("新建文件夹…", "New Folder…")) {
                         newFolderName = ""
                         showNewFolderSheet = true
                     }
-                    Button("粘贴剪贴板内容到此目录 (⌘V)") {
+                    Button(l10n.t("粘贴剪贴板内容到此目录 (⌘V)", "Paste Clipboard as File (⌘V)")) {
                         store.pasteFromClipboard()
                     }
                     Divider()
-                    Menu("外观主题") {
+                    Menu(l10n.t("外观主题", "Theme")) {
                         ForEach(PortalTheme.allCases) { theme in
-                            Button(store.config.theme == theme ? "✓ \(theme.rawValue)" : theme.rawValue) {
+                            Button(store.config.theme == theme ? "✓ \(theme.localizedName)" : theme.localizedName) {
                                 store.updateConfig { $0.theme = theme }
                             }
                         }
                     }
-                    Menu("窗口不透明度") {
-                        Button(opacityLabel(1.0, title: "100%（清晰）")) {
+                    Menu(l10n.t("语言 / Language", "Language / 语言")) {
+                        ForEach(AppLanguage.allCases) { lang in
+                            Button(l10n.language == lang ? "✓ \(lang.displayName)" : lang.displayName) {
+                                l10n.language = lang
+                            }
+                        }
+                    }
+                    Menu(l10n.t("窗口不透明度", "Opacity")) {
+                        Button(opacityLabel(1.0, title: "100%")) {
                             store.updateConfig { $0.opacityLevel = 1.0 }
                         }
-                        Button(opacityLabel(0.94, title: "94%（默认）")) {
+                        Button(opacityLabel(0.94, title: "94%")) {
                             store.updateConfig { $0.opacityLevel = 0.94 }
                         }
-                        Button(opacityLabel(0.84, title: "84%（通透）")) {
+                        Button(opacityLabel(0.84, title: "84%")) {
                             store.updateConfig { $0.opacityLevel = 0.84 }
                         }
-                        Button(opacityLabel(0.74, title: "74%（轻盈）")) {
+                        Button(opacityLabel(0.74, title: "74%")) {
                             store.updateConfig { $0.opacityLevel = 0.74 }
                         }
                     }
-                    Toggle("置顶悬浮（覆盖其他应用）", isOn: Binding(
+                    Toggle(l10n.t("置顶悬浮（覆盖其他应用）", "Float Above Other Apps"), isOn: Binding(
                         get: { store.config.pinMode == .floating },
                         set: { isFloating in
                             store.updateConfig { $0.pinMode = isFloating ? .floating : .desktop }
                         }
                     ))
-                    Toggle("文件夹置顶", isOn: Binding(
+                    Toggle(l10n.t("文件夹置顶", "Folders First"), isOn: Binding(
                         get: { store.config.foldersFirst },
                         set: { val in store.updateConfig { $0.foldersFirst = val } }
                     ))
-                    Toggle("显示隐藏文件", isOn: Binding(
+                    Toggle(l10n.t("显示隐藏文件", "Show Hidden Files"), isOn: Binding(
                         get: { store.config.showHiddenFiles },
                         set: { val in
                             store.updateConfig { $0.showHiddenFiles = val }
@@ -383,10 +391,10 @@ struct PortalView: View {
                         }
                     ))
                     Divider()
-                    Button("新建另一个桌面映射区") {
+                    Button(l10n.t("新建另一个桌面映射区", "New Desktop Portal")) {
                         PortalWindowManager.shared.createNewPortal()
                     }
-                    Button("移除此映射区", role: .destructive) {
+                    Button(l10n.t("移除此映射区", "Close This Portal"), role: .destructive) {
                         onClosePortal()
                     }
                 } label: {
@@ -446,7 +454,7 @@ struct PortalView: View {
                 .font(.system(size: 10.5))
                 .foregroundStyle(isActive ? Color.orange : .secondary)
 
-            Text("剪贴板")
+            Text(l10n.t("剪贴板", "Clipboard"))
                 .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
                 .foregroundStyle(isActive ? Color.primary : Color.secondary)
                 .lineLimit(1)
@@ -570,7 +578,7 @@ struct PortalView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-                TextField("搜索剪贴板记录…", text: $clipboardSearchText)
+                TextField(l10n.t("搜索剪贴板记录…", "Search clipboard history…"), text: $clipboardSearchText)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
                     .focused($isSearchFocused)
@@ -696,7 +704,7 @@ struct PortalView: View {
                             .help("双击放大查看")
 
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("图片截图")
+                                Text(l10n.t("图片截图", "Screenshot"))
                                 .font(.system(size: 11.5, weight: .semibold))
                                 .foregroundStyle(.primary)
 
@@ -710,7 +718,7 @@ struct PortalView: View {
                                 Button {
                                     openImagePreview(entry: entry, image: img)
                                 } label: {
-                                    Label("放大", systemImage: "plus.magnifyingglass")
+                                    Label(l10n.t("放大", "Zoom"), systemImage: "plus.magnifyingglass")
                                         .font(.system(size: 10.5, weight: .medium))
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 3.5)
@@ -718,12 +726,12 @@ struct PortalView: View {
                                         .clipShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
-                                .help("放大查看图片")
+                                .help(l10n.t("放大查看图片", "Zoom & annotate"))
 
                                 Button {
                                     beginSaveClipboardEntry(entry)
                                 } label: {
-                                    Label("保存", systemImage: "square.and.arrow.down")
+                                    Label(l10n.t("保存", "Save"), systemImage: "square.and.arrow.down")
                                         .font(.system(size: 10.5, weight: .medium))
                                         .padding(.horizontal, 7)
                                         .padding(.vertical, 3.5)
@@ -732,7 +740,7 @@ struct PortalView: View {
                                         .clipShape(Capsule())
                                 }
                                 .buttonStyle(.plain)
-                                .help("重命名并保存到本地目录")
+                                .help(l10n.t("重命名并保存到本地目录", "Rename & save to folder"))
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -864,14 +872,14 @@ struct PortalView: View {
                     .foregroundStyle(Color.orange)
                     .lineLimit(1)
             } else {
-                Text("共 \(clipboard.entries.count) 条 · 单击即复制 · Ctrl+V / ⌘V 贴入")
+                Text(l10n.t("共 \(clipboard.entries.count) 条 · 单击即复制 · Ctrl+V / ⌘V 贴入", "\(clipboard.entries.count) items · Click to copy · Ctrl+V / ⌘V"))
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
             Spacer()
             if !clipboard.entries.isEmpty {
-                Button("清空") {
+                Button(l10n.t("清空", "Clear")) {
                     clipboard.clear(includePinned: false)
                 }
                 .buttonStyle(.plain)
@@ -893,7 +901,12 @@ struct PortalView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-                TextField(store.isGlobalSearch ? "全局搜索所有标签与子目录…" : "搜索当前目录文件…", text: $store.searchText)
+                TextField(
+                    store.isGlobalSearch
+                        ? l10n.t("全局搜索所有标签与子目录…", "Search across all tabs & subfolders…")
+                        : l10n.t("搜索当前目录文件…", "Search files in current folder…"),
+                    text: $store.searchText
+                )
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
                     .focused($isSearchFocused)
@@ -939,7 +952,7 @@ struct PortalView: View {
                         }
                     } label: {
                         HStack {
-                            Text(field.rawValue)
+                            Text(field.localizedName)
                             if store.config.sortField == field {
                                 Image(systemName: store.config.sortAscending ? "arrow.up" : "arrow.down")
                             }
@@ -996,7 +1009,7 @@ struct PortalView: View {
                             }
                         } label: {
                             HStack(spacing: 3.5) {
-                                Text(cat.rawValue)
+                                Text(cat.localizedName)
                                     .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
                                 if count > 0 {
                                     Text("\(count)")
@@ -1284,7 +1297,10 @@ struct PortalView: View {
                     .foregroundStyle(Color.accentColor)
                     .lineLimit(1)
             } else {
-                Text("共 \(store.displayedItems.count) 项\(store.selectedCategory == .all ? "" : "（\(store.selectedCategory.rawValue)）") · ⌥D 随时呼出")
+                Text(l10n.t(
+                    "共 \(store.displayedItems.count) 项\(store.selectedCategory == .all ? "" : "（\(store.selectedCategory.localizedName)）") · ⌥D 随时呼出",
+                    "\(store.displayedItems.count) items\(store.selectedCategory == .all ? "" : " (\(store.selectedCategory.localizedName))") · ⌥D to summon"
+                ))
                     .font(.system(size: 10.5))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)

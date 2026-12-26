@@ -13,6 +13,20 @@ enum FileCategory: String, CaseIterable, Identifiable, Codable {
 
     var id: String { rawValue }
 
+    @MainActor
+    var localizedName: String {
+        switch self {
+        case .all: return L10n.shared.t("全部", "All")
+        case .folder: return L10n.shared.t("文件夹", "Folders")
+        case .document: return L10n.shared.t("文档", "Docs")
+        case .image: return L10n.shared.t("图片", "Images")
+        case .media: return L10n.shared.t("音视频", "Media")
+        case .archive: return L10n.shared.t("压缩包", "Archives")
+        case .code: return L10n.shared.t("代码", "Code")
+        case .other: return L10n.shared.t("其他", "Other")
+        }
+    }
+
     var iconName: String {
         switch self {
         case .all: return "square.grid.2x2"
@@ -64,6 +78,16 @@ enum SortField: String, CaseIterable, Identifiable, Codable {
     case kind = "类型"
 
     var id: String { rawValue }
+
+    @MainActor
+    var localizedName: String {
+        switch self {
+        case .dateModified: return L10n.shared.t("修改时间", "Date Modified")
+        case .name: return L10n.shared.t("名称", "Name")
+        case .size: return L10n.shared.t("大小", "Size")
+        case .kind: return L10n.shared.t("类型", "Kind")
+        }
+    }
 }
 
 enum ViewStyle: String, CaseIterable, Identifiable, Codable {
@@ -92,6 +116,16 @@ enum PortalTheme: String, CaseIterable, Identifiable, Codable {
     case minimal = "极简通透"
 
     var id: String { rawValue }
+
+    @MainActor
+    var localizedName: String {
+        switch self {
+        case .midnight: return L10n.shared.t("极夜深邃", "Midnight Glass")
+        case .adaptive: return L10n.shared.t("液态磨砂", "Adaptive Frosted")
+        case .glacier: return L10n.shared.t("纯净冰川", "Glacier Light")
+        case .minimal: return L10n.shared.t("极简通透", "Minimal Clear")
+        }
+    }
 }
 
 struct FileItem: Identifiable, Hashable {

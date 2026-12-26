@@ -27,10 +27,10 @@
 ## Preview
 
 ### Desktop Folder Portal (iCloud-Free · Multi-Tab · Liquid Glass)
-![DeskPortal Folder Portal Preview](docs/images/portal-preview.png)
+![DeskPortal Folder Portal Preview](docs/images/portal-preview-en.png)
 
 ### Global Clipboard · Pinned Screenshot Annotation · Text Notes · Offline OCR
-![DeskPortal Clipboard & OCR Preview](docs/images/clipboard-ocr-preview.png)
+![DeskPortal Clipboard & OCR Preview](docs/images/clipboard-ocr-preview-en.png)
 
 ---
 
@@ -61,8 +61,9 @@ Download the latest **`DeskPortal-v1.0.0-macOS-arm64.dmg`** from [GitHub Release
 - **Built-in Image Annotation**: Draw **rectangles, arrows, and mosaic blur** directly on pinned screenshots (with undo), composited into crisp PNGs on copy or save.
 - **Offline OCR (Apple Vision)**: One-click local offline Chinese & English text extraction directly from pinned screenshots, clipboard cards, or image files.
 
-### 4. Liquid Glass UI & Native Integration
+### 4. Liquid Glass UI, Bilingual Support & Native Integration
 - 4 built-in frosted glass themes (**Midnight / Adaptive / Glacier / Minimal**) plus opacity presets.
+- Built-in **English / 简体中文** live language switching (Follow System / English / Simplified Chinese) with zero restart required.
 - Menu bar utility with native **Launch at Login** (`SMAppService`).
 
 ---

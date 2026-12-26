@@ -16,13 +16,20 @@ struct DeskPortalMain {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
-    private var launchAtLoginItem: NSMenuItem?
-    private var optionClickCaptureItem: NSMenuItem?
-    private var autoPinCaptureItem: NSMenuItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupStatusBar()
         PortalWindowManager.shared.start()
+
+        NotificationCenter.default.addObserver(
+            forName: .deskPortalLanguageChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.rebuildMenu()
+            }
+        }
 
         // Option + D: quick peek / dismiss desktop panel
         GlobalHotKeyManager.shared.registerOptionD {
@@ -40,7 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         // Initialize Option + Left Click capture monitor (prompt accessibility once if enabled)
         if ScreenCaptureManager.shared.isOptionLeftClickEnabled {
-            _ = ScreenCaptureManager.shared.checkAccessibilityPermission(prompt: true)
+            _ = ScreenCaptureManager.shared.checkAccessibilityPermission(prompt: false)
             ScreenCaptureManager.shared.updateMouseMonitor()
         }
     }
@@ -54,35 +61,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let button = item.button {
             button.image = NSImage(systemSymbolName: "rectangle.grid.2x2.fill", accessibilityDescription: "DeskPortal")
         }
+        statusItem = item
+        rebuildMenu()
+    }
 
+    private func rebuildMenu() {
+        let t = L10n.shared.t
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: "框选截屏 (⌥A 或 ⌥+左键)", action: #selector(startCapture), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "一键呼出 / 退回底层 (⌥D)", action: #selector(toggleQuickPeek), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "显示 / 隐藏所有映射区", action: #selector(toggleAll), keyEquivalent: "h"))
-        menu.addItem(NSMenuItem(title: "新建桌面映射区", action: #selector(newPortal), keyEquivalent: "n"))
-        menu.addItem(NSMenuItem(title: "刷新所有目录", action: #selector(reloadAll), keyEquivalent: "r"))
+        menu.addItem(NSMenuItem(title: t("框选截屏 (⌥A 或 ⌥+左键)", "Capture Region (⌥A / ⌥+Drag)"), action: #selector(startCapture), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: t("一键呼出 / 退回底层 (⌥D)", "Quick Peek / Dismiss (⌥D)"), action: #selector(toggleQuickPeek), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: t("显示 / 隐藏所有映射区", "Show / Hide All Portals"), action: #selector(toggleAll), keyEquivalent: "h"))
+        menu.addItem(NSMenuItem(title: t("新建桌面映射区", "New Desktop Portal"), action: #selector(newPortal), keyEquivalent: "n"))
+        menu.addItem(NSMenuItem(title: t("刷新所有目录", "Reload All Folders"), action: #selector(reloadAll), keyEquivalent: "r"))
         menu.addItem(NSMenuItem.separator())
 
-        let optClickItem = NSMenuItem(title: "启用 Option + 左键快捷截屏", action: #selector(toggleOptionClickCapture), keyEquivalent: "")
+        let optClickItem = NSMenuItem(title: t("启用 Option + 左键拖拽截屏", "Option + Left-Drag Screenshot"), action: #selector(toggleOptionClickCapture), keyEquivalent: "")
         optClickItem.state = ScreenCaptureManager.shared.isOptionLeftClickEnabled ? .on : .off
         menu.addItem(optClickItem)
-        self.optionClickCaptureItem = optClickItem
 
-        let autoPinItem = NSMenuItem(title: "截屏后自动贴图到屏幕", action: #selector(toggleAutoPinCapture), keyEquivalent: "")
+        let autoPinItem = NSMenuItem(title: t("截屏后自动贴图到屏幕", "Auto-Pin After Screenshot"), action: #selector(toggleAutoPinCapture), keyEquivalent: "")
         autoPinItem.state = ScreenCaptureManager.shared.autoPinAfterCapture ? .on : .off
         menu.addItem(autoPinItem)
-        self.autoPinCaptureItem = autoPinItem
 
-        let loginItem = NSMenuItem(title: "开机自动启动", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+        let loginItem = NSMenuItem(title: t("开机自动启动", "Launch at Login"), action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         loginItem.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
         menu.addItem(loginItem)
-        self.launchAtLoginItem = loginItem
+
+        // Language submenu
+        let langParent = NSMenuItem(title: t("语言 / Language", "Language / 语言"), action: nil, keyEquivalent: "")
+        let langSub = NSMenu()
+        for lang in AppLanguage.allCases {
+            let item = NSMenuItem(title: lang.displayName, action: #selector(selectLanguage(_:)), keyEquivalent: "")
+            item.representedObject = lang.rawValue
+            item.state = (L10n.shared.language == lang) ? .on : .off
+            langSub.addItem(item)
+        }
+        langParent.submenu = langSub
+        menu.addItem(langParent)
 
         menu.addItem(NSMenuItem.separator())
-        menu.addItem(NSMenuItem(title: "退出 DeskPortal", action: #selector(quitApp), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: t("退出 DeskPortal", "Quit DeskPortal"), action: #selector(quitApp), keyEquivalent: "q"))
 
-        item.menu = menu
-        statusItem = item
+        statusItem?.menu = menu
+    }
+
+    @objc private func selectLanguage(_ sender: NSMenuItem) {
+        if let raw = sender.representedObject as? String, let lang = AppLanguage(rawValue: raw) {
+            L10n.shared.language = lang
+        }
     }
 
     @objc private func startCapture() {
@@ -108,37 +134,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleOptionClickCapture() {
         let next = !ScreenCaptureManager.shared.isOptionLeftClickEnabled
         ScreenCaptureManager.shared.isOptionLeftClickEnabled = next
-        optionClickCaptureItem?.state = next ? .on : .off
+        rebuildMenu()
         if next {
             let trusted = ScreenCaptureManager.shared.checkAccessibilityPermission(prompt: true)
             if !trusted {
                 let alert = NSAlert()
-                alert.messageText = "需要「辅助功能」权限"
-                alert.informativeText = "在任意应用中使用「Option + 鼠标左键」截屏，需要在「系统设置 → 隐私与安全性 → 辅助功能」中勾选 DeskPortal。\n\n（授权前你也可以直接使用 Option + A 截屏）"
+                alert.messageText = L10n.shared.t("需要「辅助功能」权限", "Accessibility Permission Required")
+                alert.informativeText = L10n.shared.t(
+                    "在任意应用中使用「Option + 鼠标左键」拖拽截屏，需要在「系统设置 → 隐私与安全性 → 辅助功能」中勾选 DeskPortal。",
+                    "To use Option + Left-Drag screenshot globally, please enable DeskPortal in System Settings → Privacy & Security → Accessibility."
+                )
                 alert.runModal()
             }
         }
     }
 
     @objc private func toggleAutoPinCapture() {
-        let next = !ScreenCaptureManager.shared.autoPinAfterCapture
-        ScreenCaptureManager.shared.autoPinAfterCapture = next
-        autoPinCaptureItem?.state = next ? .on : .off
+        ScreenCaptureManager.shared.autoPinAfterCapture.toggle()
+        rebuildMenu()
     }
 
     @objc private func toggleLaunchAtLogin() {
         do {
             if SMAppService.mainApp.status == .enabled {
                 try SMAppService.mainApp.unregister()
-                launchAtLoginItem?.state = .off
             } else {
                 try SMAppService.mainApp.register()
-                launchAtLoginItem?.state = .on
             }
+            rebuildMenu()
         } catch {
             let alert = NSAlert()
-            alert.messageText = "设置开机自启失败"
-            alert.informativeText = "请先将 DeskPortal.app 拖入「应用程序」文件夹后再开启。\n(\(error.localizedDescription))"
+            alert.messageText = L10n.shared.t("设置开机自启失败", "Failed to Update Launch at Login")
+            alert.informativeText = L10n.shared.t(
+                "请先将 DeskPortal.app 拖入「应用程序」文件夹后再开启。\n(\(error.localizedDescription))",
+                "Please move DeskPortal.app into /Applications first.\n(\(error.localizedDescription))"
+            )
             alert.runModal()
         }
     }
