@@ -13,6 +13,33 @@
   <strong>中文</strong> · <a href="./README_EN.md">English</a>
 </p>
 
+<p align="center">
+  <a href="https://github.com/zhang-j-x/DeskPortal/releases/latest">
+    <img src="https://img.shields.io/github/v/release/zhang-j-x/DeskPortal?style=flat-square&color=0ea5e9&label=Download" alt="Release" />
+  </a>
+  <img src="https://img.shields.io/badge/macOS-13.0%2B-black?style=flat-square&logo=apple" alt="macOS 13+" />
+  <img src="https://img.shields.io/badge/Swift-5.9%2B-orange?style=flat-square&logo=swift" alt="Swift" />
+  <img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT" />
+</p>
+
+---
+
+## 界面预览
+
+### 桌面文件夹映射门户（隔离 iCloud 同步 · 多分组 Tab · 液态玻璃）
+![DeskPortal 桌面文件夹映射预览](docs/images/portal-preview.png)
+
+### 全局剪贴板 · 贴图标注 · 悬浮便签 · 本地离线 OCR
+![DeskPortal 剪贴板与贴图 OCR 预览](docs/images/clipboard-ocr-preview.png)
+
+---
+
+## 下载安装
+
+前往 [Releases 页面](https://github.com/zhang-j-x/DeskPortal/releases/latest) 下载最新的 **`DeskPortal-v1.0.0-macOS-arm64.dmg`**，双击打开后将 `DeskPortal.app` 拖入 `Applications`（应用程序）文件夹即可使用。
+
+> 首次打开若提示未公证，请在「系统设置 → 隐私与安全性」底部点击「仍要打开」，或执行 `xattr -cr /Applications/DeskPortal.app`。
+
 ---
 
 ## 核心特性

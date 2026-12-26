@@ -13,6 +13,33 @@
   <a href="./README.md">中文</a> · <strong>English</strong>
 </p>
 
+<p align="center">
+  <a href="https://github.com/zhang-j-x/DeskPortal/releases/latest">
+    <img src="https://img.shields.io/github/v/release/zhang-j-x/DeskPortal?style=flat-square&color=0ea5e9&label=Download" alt="Release" />
+  </a>
+  <img src="https://img.shields.io/badge/macOS-13.0%2B-black?style=flat-square&logo=apple" alt="macOS 13+" />
+  <img src="https://img.shields.io/badge/Swift-5.9%2B-orange?style=flat-square&logo=swift" alt="Swift" />
+  <img src="https://img.shields.io/badge/License-MIT-green?style=flat-square" alt="MIT" />
+</p>
+
+---
+
+## Preview
+
+### Desktop Folder Portal (iCloud-Free · Multi-Tab · Liquid Glass)
+![DeskPortal Folder Portal Preview](docs/images/portal-preview.png)
+
+### Global Clipboard · Pinned Screenshot Annotation · Text Notes · Offline OCR
+![DeskPortal Clipboard & OCR Preview](docs/images/clipboard-ocr-preview.png)
+
+---
+
+## Download & Install
+
+Download the latest **`DeskPortal-v1.0.0-macOS-arm64.dmg`** from [GitHub Releases](https://github.com/zhang-j-x/DeskPortal/releases/latest), open the DMG, and drag `DeskPortal.app` into your `Applications` folder.
+
+> Since this build is ad-hoc signed, if macOS Gatekeeper warns on first launch, click **Open Anyway** in *System Settings → Privacy & Security* or run `xattr -cr /Applications/DeskPortal.app`.
+
 ---
 
 ## Features
