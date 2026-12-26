@@ -159,20 +159,8 @@ final class PortalWindowManager: NSObject, ObservableObject, NSWindowDelegate {
                 win.applyPinMode(cfg.pinMode)
             }
         }
-        NSApp.hide(nil)
-        // Re-show windows on desktop layer immediately after hiding active state
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
-            guard let self = self else { return }
-            for (id, win) in self.windows {
-                if let cfg = self.configs.first(where: { $0.id == id }) {
-                    win.applyPinMode(cfg.pinMode)
-                }
-                win.orderFrontRegardless()
-                if let cfg = self.configs.first(where: { $0.id == id }), cfg.pinMode == .desktop {
-                    win.orderBack(nil)
-                }
-            }
-        }
+        // Deactivate instead of hiding the whole app so pinned screenshots and notes stay visible
+        NSApp.deactivate()
     }
 
     private func installLocalKeyMonitor() {
@@ -439,7 +427,12 @@ struct ImageAnnotation: Identifiable {
     var end: CGPoint
 }
 
+final class FloatingPinPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+}
+
 final class ZoomableImagePanel: NSPanel {
+    override var canBecomeKey: Bool { true }
     var aspectRatioSize: NSSize = NSSize(width: 400, height: 300)
 
     override func scrollWheel(with event: NSEvent) {
@@ -450,8 +443,15 @@ final class ZoomableImagePanel: NSPanel {
         }
         let factor: CGFloat = delta > 0 ? 1.06 : 0.94
         let current = self.frame
-        let newW = min(max(current.width * factor, 220), 2000)
-        let newH = min(max(current.height * factor, 180), 1400)
+        let aspect = aspectRatioSize.height > 0 ? (aspectRatioSize.width / aspectRatioSize.height) : (current.width / max(current.height, 1))
+        var newW = current.width * factor
+        var newH = newW / max(aspect, 0.2)
+
+        if newW < 220 { newW = 220; newH = newW / max(aspect, 0.2) }
+        if newH < 180 { newH = 180; newW = newH * aspect }
+        if newW > 1800 { newW = 1800; newH = newW / max(aspect, 0.2) }
+        if newH > 1200 { newH = 1200; newW = newH * aspect }
+
         let newX = current.midX - newW / 2
         let newY = current.midY - newH / 2
         self.setFrame(NSRect(x: newX, y: newY, width: newW, height: newH), display: true)
@@ -517,14 +517,14 @@ final class ImagePreviewWindowController: NSObject, NSWindowDelegate {
                 Self.saveRenderedImageWithPanel(rendered, suggestedTitle: title ?? "标注截图")
             },
             onRequestQuickSaveOriginal: onRequestSave,
-            onToggleMovable: { movable in
-                p.isMovableByWindowBackground = movable
+            onToggleMovable: { [weak p] movable in
+                p?.isMovableByWindowBackground = movable
             },
-            onToggleGhostOpacity: { isGhost in
-                p.alphaValue = isGhost ? 0.55 : 1.0
+            onToggleGhostOpacity: { [weak p] isGhost in
+                p?.alphaValue = isGhost ? 0.55 : 1.0
             },
-            onClose: {
-                p.close()
+            onClose: { [weak p] in
+                p?.close()
             }
         )
         let hosting = NSHostingView(rootView: view)
@@ -567,6 +567,7 @@ final class ImagePreviewWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? NSPanel else { return }
+        closing.contentView = nil
         if let pair = panels.first(where: { $0.value === closing }) {
             panels.removeValue(forKey: pair.key)
         }
@@ -870,65 +871,66 @@ private struct ImagePreviewContentView: View {
     }
 
     private func renderFinalImage() -> NSImage {
-        guard !annotations.isEmpty else { return image }
         let size = image.size
-        let result = NSImage(size: size)
-        result.lockFocus()
-        image.draw(in: NSRect(origin: .zero, size: size))
+        guard !annotations.isEmpty, size.width > 0, size.height > 0 else { return image }
+        let drawnAnnotations = annotations
+        let baseImage = image
 
-        for ann in annotations {
-            // NSImage drawing coordinates have origin at bottom-left, SwiftUI normalized y=0 is top
-            let p1 = NSPoint(x: ann.start.x * size.width, y: (1 - ann.start.y) * size.height)
-            let p2 = NSPoint(x: ann.end.x * size.width, y: (1 - ann.end.y) * size.height)
-            let box = NSRect(x: min(p1.x, p2.x), y: min(p1.y, p2.y), width: abs(p2.x - p1.x), height: abs(p2.y - p1.y))
-            let strokeW = max(2.5, min(size.width, size.height) * 0.0045)
+        return NSImage(size: size, flipped: false) { rect in
+            baseImage.draw(in: rect)
 
-            switch ann.tool {
-            case .none:
-                break
-            case .rect:
-                NSColor.systemRed.setStroke()
-                let path = NSBezierPath(roundedRect: box, xRadius: 4, yRadius: 4)
-                path.lineWidth = strokeW
-                path.stroke()
-            case .mosaic:
-                let block = max(12.0, min(size.width, size.height) * 0.018)
-                var y = box.minY
-                var row = 0
-                while y < box.maxY {
-                    var x = box.minX
-                    var col = 0
-                    while x < box.maxX {
-                        let cell = NSRect(x: x, y: y, width: min(block, box.maxX - x), height: min(block, box.maxY - y))
-                        let shade: CGFloat = ((row + col) % 2 == 0) ? 0.22 : 0.38
-                        NSColor(calibratedWhite: shade, alpha: 0.98).setFill()
-                        cell.fill()
-                        x += block
-                        col += 1
+            for ann in drawnAnnotations {
+                let p1 = NSPoint(x: ann.start.x * size.width, y: (1 - ann.start.y) * size.height)
+                let p2 = NSPoint(x: ann.end.x * size.width, y: (1 - ann.end.y) * size.height)
+                let box = NSRect(x: min(p1.x, p2.x), y: min(p1.y, p2.y), width: abs(p2.x - p1.x), height: abs(p2.y - p1.y))
+                let strokeW = max(2.5, min(size.width, size.height) * 0.0045)
+
+                switch ann.tool {
+                case .none:
+                    break
+                case .rect:
+                    NSColor.systemRed.setStroke()
+                    let path = NSBezierPath(roundedRect: box, xRadius: 4, yRadius: 4)
+                    path.lineWidth = strokeW
+                    path.stroke()
+                case .mosaic:
+                    let block = max(12.0, min(size.width, size.height) * 0.018)
+                    var y = box.minY
+                    var row = 0
+                    while y < box.maxY {
+                        var x = box.minX
+                        var col = 0
+                        while x < box.maxX {
+                            let cell = NSRect(x: x, y: y, width: min(block, box.maxX - x), height: min(block, box.maxY - y))
+                            let shade: CGFloat = ((row + col) % 2 == 0) ? 0.22 : 0.38
+                            NSColor(calibratedWhite: shade, alpha: 0.98).setFill()
+                            cell.fill()
+                            x += block
+                            col += 1
+                        }
+                        y += block
+                        row += 1
                     }
-                    y += block
-                    row += 1
+                case .arrow:
+                    NSColor.systemRed.setStroke()
+                    let line = NSBezierPath()
+                    line.lineWidth = strokeW
+                    line.lineCapStyle = .round
+                    line.move(to: p1)
+                    line.line(to: p2)
+                    let angle = atan2(p2.y - p1.y, p2.x - p1.x)
+                    let headLen = max(14.0, strokeW * 4.5)
+                    let a1 = angle + .pi * 0.82
+                    let a2 = angle - .pi * 0.82
+                    line.move(to: p2)
+                    line.line(to: NSPoint(x: p2.x + cos(a1) * headLen, y: p2.y + sin(a1) * headLen))
+                    line.move(to: p2)
+                    line.line(to: NSPoint(x: p2.x + cos(a2) * headLen, y: p2.y + sin(a2) * headLen))
+                    line.stroke()
                 }
-            case .arrow:
-                NSColor.systemRed.setStroke()
-                let line = NSBezierPath()
-                line.lineWidth = strokeW
-                line.lineCapStyle = .round
-                line.move(to: p1)
-                line.line(to: p2)
-                let angle = atan2(p2.y - p1.y, p2.x - p1.x)
-                let headLen = max(14.0, strokeW * 4.5)
-                let a1 = angle + .pi * 0.82
-                let a2 = angle - .pi * 0.82
-                line.move(to: p2)
-                line.line(to: NSPoint(x: p2.x + cos(a1) * headLen, y: p2.y + sin(a1) * headLen))
-                line.move(to: p2)
-                line.line(to: NSPoint(x: p2.x + cos(a2) * headLen, y: p2.y + sin(a2) * headLen))
-                line.stroke()
             }
+            return true
         }
-        result.unlockFocus()
-        return result
     }
 }
 
@@ -955,7 +957,7 @@ final class TextPinWindowController: NSObject, NSWindowDelegate {
         cascadeIndex += 1
         let rect = NSRect(x: screen.midX - w / 2 + offset, y: screen.midY - h / 2 - offset, width: w, height: h)
 
-        let p = NSPanel(
+        let p = FloatingPinPanel(
             contentRect: rect,
             styleMask: [.borderless, .resizable, .fullSizeContentView],
             backing: .buffered,
@@ -974,7 +976,7 @@ final class TextPinWindowController: NSObject, NSWindowDelegate {
         let view = PinnedTextNoteView(
             text: text,
             onCopy: { ClipboardStore.shared.copyToSystemClipboard(entry) },
-            onClose: { p.close() }
+            onClose: { [weak p] in p?.close() }
         )
         let hosting = NSHostingView(rootView: view)
         hosting.wantsLayer = true
@@ -989,6 +991,7 @@ final class TextPinWindowController: NSObject, NSWindowDelegate {
 
     func windowWillClose(_ notification: Notification) {
         guard let closing = notification.object as? NSPanel else { return }
+        closing.contentView = nil
         if let pair = panels.first(where: { $0.value === closing }) {
             panels.removeValue(forKey: pair.key)
         }

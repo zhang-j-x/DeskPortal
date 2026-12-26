@@ -195,7 +195,9 @@ final class ScreenCaptureManager {
     private var dragLocalMonitor: Any?
     private var upGlobalMonitor: Any?
     private var upLocalMonitor: Any?
-    private var escMonitor: Any?
+    private var escGlobalMonitor: Any?
+    private var escLocalMonitor: Any?
+    private var dragTimeoutWorkItem: DispatchWorkItem?
 
     private var isCapturing: Bool = false
 
@@ -297,11 +299,24 @@ final class ScreenCaptureManager {
             return event
         }
 
-        escMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        escGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
             if event.keyCode == 53 { // Esc
                 Task { @MainActor in self?.cancelDragCapture() }
             }
         }
+        escLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.keyCode == 53 {
+                Task { @MainActor in self?.cancelDragCapture() }
+                return nil
+            }
+            return event
+        }
+        // Safety timeout in case mouseUp is swallowed by a space switch or secure prompt
+        let timeout = DispatchWorkItem { [weak self] in
+            Task { @MainActor in self?.cancelDragCapture() }
+        }
+        dragTimeoutWorkItem = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20.0, execute: timeout)
     }
 
     private func updateDragCapture(to currentPoint: NSPoint) {
@@ -346,17 +361,20 @@ final class ScreenCaptureManager {
 
     private func cleanupDragOverlay() {
         isDraggingCapture = false
+        dragTimeoutWorkItem?.cancel()
+        dragTimeoutWorkItem = nil
         overlayWindow?.orderOut(nil)
         overlayWindow = nil
         overlayView = nil
-        for monitor in [dragGlobalMonitor, dragLocalMonitor, upGlobalMonitor, upLocalMonitor, escMonitor] {
+        for monitor in [dragGlobalMonitor, dragLocalMonitor, upGlobalMonitor, upLocalMonitor, escGlobalMonitor, escLocalMonitor] {
             if let m = monitor { NSEvent.removeMonitor(m) }
         }
         dragGlobalMonitor = nil
         dragLocalMonitor = nil
         upGlobalMonitor = nil
         upLocalMonitor = nil
-        escMonitor = nil
+        escGlobalMonitor = nil
+        escLocalMonitor = nil
     }
 
     private func makeRect(from a: NSPoint, to b: NSPoint) -> NSRect {
@@ -401,12 +419,23 @@ final class ScreenCaptureManager {
                 ClipboardStore.shared.pasteCurrentClipboard(silentIfDuplicate: false)
 
                 if self.autoPinAfterCapture,
-                   let latest = ClipboardStore.shared.entries.first,
-                   latest.kind == .image,
-                   let img = ClipboardStore.shared.loadImage(for: latest) {
-                    ImagePreviewWindowController.shared.show(entry: latest, image: img) {
-                        PortalWindowManager.shared.saveClipboardImageQuickly(latest)
-                    }
+                   let img = NSImage(pasteboard: NSPasteboard.general) {
+                    let pinKey = "capture-\(UUID().uuidString)"
+                    ImagePreviewWindowController.shared.show(
+                        key: pinKey,
+                        title: L10n.shared.t("截屏贴图", "Screenshot Pin"),
+                        image: img,
+                        onCopy: {
+                            let pb = NSPasteboard.general
+                            pb.clearContents()
+                            pb.writeObjects([img])
+                        },
+                        onRequestSave: {
+                            if let latest = ClipboardStore.shared.entries.first, latest.kind == .image {
+                                PortalWindowManager.shared.saveClipboardImageQuickly(latest)
+                            }
+                        }
+                    )
                 }
             }
         }

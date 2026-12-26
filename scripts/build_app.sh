@@ -41,20 +41,23 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>1.0.1</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
+    <key>NSScreenCaptureUsageDescription</key>
+    <string>DeskPortal needs Screen Recording permission to capture selected regions and pin screenshots.</string>
 </dict>
 </plist>
 EOF
 
-codesign --force --deep --sign - "${APP_BUNDLE}"
+SIGN_ID="${CODESIGN_IDENTITY:--}"
+codesign --force --deep --sign "${SIGN_ID}" "${APP_BUNDLE}"
 
 echo "Built successfully: ${APP_BUNDLE}"
 

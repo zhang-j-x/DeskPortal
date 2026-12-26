@@ -38,6 +38,7 @@ final class FolderStore: ObservableObject {
     private var workspaceFD: Int32 = -1
     private var refreshDebounceWorkItem: DispatchWorkItem?
     private var workspaceDebounceWorkItem: DispatchWorkItem?
+    private var globalSearchTask: Task<Void, Never>?
     private let fm = FileManager.default
 
     init(config: PortalConfig) {
@@ -184,6 +185,23 @@ final class FolderStore: ObservableObject {
         onConfigChanged?(config)
     }
 
+    /// Rejects path traversal components (., .., /, :, empty) and verifies target remains inside parent directory.
+    private func validatedChildName(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty,
+              trimmed != ".",
+              trimmed != "..",
+              !trimmed.contains("/"),
+              !trimmed.contains(":") else {
+            return nil
+        }
+        return trimmed
+    }
+
+    private func isDirectChild(_ child: URL, of parent: URL) -> Bool {
+        child.standardizedFileURL.deletingLastPathComponent().path == parent.standardizedFileURL.path
+    }
+
     func changeRootFolder(to url: URL) {
         ensureDirectoryExists(url)
         let defaultSub = url.appendingPathComponent("default")
@@ -195,6 +213,8 @@ final class FolderStore: ObservableObject {
             cfg.tabs = [defaultTab]
             cfg.activeTabID = defaultTab.id
         }
+        syncWorkspaceSubfoldersToTabs()
+        startWatchingWorkspaceRoot()
         navigate(to: defaultSub)
     }
 
@@ -215,12 +235,13 @@ final class FolderStore: ObservableObject {
 
     func createWorkspaceTab(named rawName: String) {
         isShowingClipboard = false
-        let sanitized = rawName
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "/", with: "-")
-        guard !sanitized.isEmpty else { return }
+        guard let sanitized = validatedChildName(rawName) else {
+            showTransientStatus(L10n.shared.t("无效的分组名称", "Invalid tab name"))
+            return
+        }
 
         let targetURL = workspaceRootURL.appendingPathComponent(sanitized)
+        guard isDirectChild(targetURL, of: workspaceRootURL) else { return }
         ensureDirectoryExists(targetURL)
 
         if let existing = config.tabs.first(where: {
@@ -260,13 +281,17 @@ final class FolderStore: ObservableObject {
 
     func renameTab(_ tab: PortalTab, to rawName: String) {
         guard !tab.isDefault else { return }
-        let sanitized = rawName
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "/", with: "-")
-        guard !sanitized.isEmpty, sanitized != tab.title else { return }
+        guard let sanitized = validatedChildName(rawName), sanitized != tab.title else {
+            if rawName.trimmingCharacters(in: .whitespacesAndNewlines) != tab.title {
+                showTransientStatus(L10n.shared.t("无效的标签名称", "Invalid tab name"))
+            }
+            return
+        }
 
         let oldURL = URL(fileURLWithPath: tab.rootPath)
-        let newURL = oldURL.deletingLastPathComponent().appendingPathComponent(sanitized)
+        let parentURL = oldURL.deletingLastPathComponent()
+        let newURL = parentURL.appendingPathComponent(sanitized)
+        guard isDirectChild(newURL, of: parentURL) else { return }
         var finalURL = oldURL
 
         if oldURL.standardizedFileURL != newURL.standardizedFileURL {
@@ -315,8 +340,10 @@ final class FolderStore: ObservableObject {
         }
 
         if trashDirectory {
-            try? fm.trashItem(at: tabURL, resultingItemURL: nil)
-            showTransientStatus("已将「\(tab.title)」移入废纸篓")
+            if isDirectChild(tabURL, of: workspaceRootURL) {
+                try? fm.trashItem(at: tabURL, resultingItemURL: nil)
+                showTransientStatus(L10n.shared.t("已将「\(tab.title)」移入废纸篓", "Moved \"\(tab.title)\" to Trash"))
+            }
         }
         if let next = nextTab {
             navigate(to: URL(fileURLWithPath: next.rootPath))
@@ -494,28 +521,37 @@ final class FolderStore: ObservableObject {
     }
 
     func createNewFolder(named rawName: String) {
-        let name = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
+        guard let name = validatedChildName(rawName) else {
+            showTransientStatus(L10n.shared.t("无效的文件夹名称", "Invalid folder name"))
+            return
+        }
         let target = uniqueURL(for: currentURL.appendingPathComponent(name))
+        guard isDirectChild(target, of: currentURL) else { return }
         do {
             try fm.createDirectory(at: target, withIntermediateDirectories: true)
             reloadFiles()
-            showTransientStatus("已新建文件夹「\(target.lastPathComponent)」")
+            showTransientStatus(L10n.shared.t("已新建文件夹「\(target.lastPathComponent)」", "Created folder \"\(target.lastPathComponent)\""))
         } catch {
-            showTransientStatus("新建失败：\(error.localizedDescription)")
+            showTransientStatus(L10n.shared.t("新建失败：\(error.localizedDescription)", "Create failed: \(error.localizedDescription)"))
         }
     }
 
     func renameItem(_ item: FileItem, to rawName: String) {
-        let newName = rawName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !newName.isEmpty, newName != item.name else { return }
-        let dest = item.url.deletingLastPathComponent().appendingPathComponent(newName)
+        guard let newName = validatedChildName(rawName), newName != item.name else {
+            if rawName.trimmingCharacters(in: .whitespacesAndNewlines) != item.name {
+                showTransientStatus(L10n.shared.t("无效的文件名", "Invalid file name"))
+            }
+            return
+        }
+        let parent = item.url.deletingLastPathComponent()
+        let dest = parent.appendingPathComponent(newName)
+        guard isDirectChild(dest, of: parent) else { return }
         do {
             try fm.moveItem(at: item.url, to: dest)
             reloadFiles()
-            showTransientStatus("已重命名为「\(newName)」")
+            showTransientStatus(L10n.shared.t("已重命名为「\(newName)」", "Renamed to \"\(newName)\""))
         } catch {
-            showTransientStatus("重命名失败：\(error.localizedDescription)")
+            showTransientStatus(L10n.shared.t("重命名失败：\(error.localizedDescription)", "Rename failed: \(error.localizedDescription)"))
         }
     }
 
@@ -534,41 +570,6 @@ final class FolderStore: ObservableObject {
             selectedItemIDs.removeAll()
             reloadFiles()
             showTransientStatus("已移入废纸篓（\(count) 项）")
-        }
-    }
-
-    func importDroppedURLs(_ urls: [URL], copyInsteadOfMove: Bool) {
-        var successCount = 0
-        for source in urls {
-            let stdSrc = source.standardizedFileURL
-            let stdParent = stdSrc.deletingLastPathComponent().standardizedFileURL
-            if stdParent == currentURL.standardizedFileURL {
-                continue
-            }
-            // Prevent moving a folder into itself
-            if currentURL.standardizedFileURL.path.hasPrefix(stdSrc.path + "/") {
-                continue
-            }
-            let target = uniqueURL(for: currentURL.appendingPathComponent(stdSrc.lastPathComponent))
-            do {
-                if copyInsteadOfMove {
-                    try fm.copyItem(at: stdSrc, to: target)
-                } else {
-                    do {
-                        try fm.moveItem(at: stdSrc, to: target)
-                    } catch {
-                        // Fallback to copy if cross-volume move fails
-                        try fm.copyItem(at: stdSrc, to: target)
-                    }
-                }
-                successCount += 1
-            } catch {
-                showTransientStatus("拖入失败：\(error.localizedDescription)")
-            }
-        }
-        if successCount > 0 {
-            reloadFiles()
-            showTransientStatus(copyInsteadOfMove ? "已复制 \(successCount) 项" : "已移入 \(successCount) 项")
         }
     }
 
@@ -724,57 +725,80 @@ final class FolderStore: ObservableObject {
         return f.string(from: Date())
     }
 
-    // MARK: - Global Cross-Tab Search
+    // MARK: - Global Cross-Tab Search (Debounced Off-Main-Thread)
 
     func refreshGlobalSearch() {
+        globalSearchTask?.cancel()
         let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isGlobalSearch, !query.isEmpty else {
             globalSearchItems = []
             return
         }
 
-        let keys: [URLResourceKey] = [
-            .isDirectoryKey, .isPackageKey, .fileSizeKey, .totalFileSizeKey, .contentModificationDateKey
-        ]
-        let opts: FileManager.DirectoryEnumerationOptions = config.showHiddenFiles ? [.skipsPackageDescendants] : [.skipsHiddenFiles, .skipsPackageDescendants]
+        let tabsSnapshot = config.tabs
+        let showHidden = config.showHiddenFiles
 
-        var results: [FileItem] = []
-        var seenPaths = Set<String>()
+        globalSearchTask = Task.detached(priority: .userInitiated) {
+            try? await Task.sleep(nanoseconds: 160_000_000)
+            if Task.isCancelled { return }
 
-        for tab in config.tabs {
-            let tabURL = URL(fileURLWithPath: tab.rootPath)
-            guard let enumerator = fm.enumerator(at: tabURL, includingPropertiesForKeys: keys, options: opts) else { continue }
-            for case let fileURL as URL in enumerator {
-                let name = fileURL.lastPathComponent
-                guard name.localizedStandardContains(query) else { continue }
-                let stdPath = fileURL.standardizedFileURL.path
-                guard !seenPaths.contains(stdPath) else { continue }
-                seenPaths.insert(stdPath)
+            let fm = FileManager.default
+            let keys: [URLResourceKey] = [
+                .isDirectoryKey, .isPackageKey, .fileSizeKey, .totalFileSizeKey, .contentModificationDateKey
+            ]
+            let opts: FileManager.DirectoryEnumerationOptions = showHidden
+                ? [.skipsPackageDescendants]
+                : [.skipsHiddenFiles, .skipsPackageDescendants]
 
-                let values = try? fileURL.resourceValues(forKeys: Set(keys))
-                let isDir = values?.isDirectory ?? false
-                let isPkg = values?.isPackage ?? false
-                let size = Int64(values?.fileSize ?? values?.totalFileSize ?? 0)
-                let modDate = values?.contentModificationDate ?? Date.distantPast
-                let cat = FileCategory.classify(url: fileURL, isDirectory: isDir && !isPkg)
+            var results: [FileItem] = []
+            var seenPaths = Set<String>()
 
-                results.append(FileItem(
-                    id: stdPath,
-                    url: fileURL,
-                    name: name,
-                    isDirectory: isDir,
-                    isPackage: isPkg,
-                    size: size,
-                    dateModified: modDate,
-                    category: cat,
-                    fileExtension: fileURL.pathExtension.lowercased(),
-                    sourceTag: tab.title
-                ))
+            for tab in tabsSnapshot {
+                if Task.isCancelled { return }
+                let tabURL = URL(fileURLWithPath: tab.rootPath)
+                guard let enumerator = fm.enumerator(at: tabURL, includingPropertiesForKeys: keys, options: opts) else { continue }
+                for case let fileURL as URL in enumerator {
+                    if Task.isCancelled { return }
+                    let name = fileURL.lastPathComponent
+                    if name == "node_modules" || name == ".git" || name == ".build" {
+                        enumerator.skipDescendants()
+                        continue
+                    }
+                    guard name.localizedStandardContains(query) else { continue }
+                    let stdPath = fileURL.standardizedFileURL.path
+                    guard !seenPaths.contains(stdPath) else { continue }
+                    seenPaths.insert(stdPath)
+
+                    let values = try? fileURL.resourceValues(forKeys: Set(keys))
+                    let isDir = values?.isDirectory ?? false
+                    let isPkg = values?.isPackage ?? false
+                    let size = Int64(values?.fileSize ?? values?.totalFileSize ?? 0)
+                    let modDate = values?.contentModificationDate ?? Date.distantPast
+                    let cat = FileCategory.classify(url: fileURL, isDirectory: isDir && !isPkg)
+
+                    results.append(FileItem(
+                        id: stdPath,
+                        url: fileURL,
+                        name: name,
+                        isDirectory: isDir,
+                        isPackage: isPkg,
+                        size: size,
+                        dateModified: modDate,
+                        category: cat,
+                        fileExtension: fileURL.pathExtension.lowercased(),
+                        sourceTag: tab.title
+                    ))
+                    if results.count >= 200 { break }
+                }
                 if results.count >= 200 { break }
             }
-            if results.count >= 200 { break }
+
+            if !Task.isCancelled {
+                await MainActor.run { [weak self] in
+                    self?.globalSearchItems = results
+                }
+            }
         }
-        self.globalSearchItems = results
     }
 
     // MARK: - Sync Workspace Subfolders to Tabs

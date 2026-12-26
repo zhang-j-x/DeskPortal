@@ -1248,17 +1248,21 @@ struct PortalView: View {
                 store.addTab(for: item.url)
             }
         }
-        if item.category == .image, let img = NSImage(contentsOf: item.url) {
-            Button("独立窗口查看 / 标注（多图对比）") {
-                ImagePreviewWindowController.shared.show(
-                    key: item.url.standardizedFileURL.path,
-                    title: item.name,
-                    image: img,
-                    onCopy: { store.copyFileToPasteboard(item.url) }
-                )
+        if item.category == .image {
+            Button(l10n.t("独立窗口查看 / 标注（多图对比）", "Open in Floating Pin / Annotate")) {
+                if let img = NSImage(contentsOf: item.url) {
+                    ImagePreviewWindowController.shared.show(
+                        key: item.url.standardizedFileURL.path,
+                        title: item.name,
+                        image: img,
+                        onCopy: { store.copyFileToPasteboard(item.url) }
+                    )
+                }
             }
-            Button("识别图片文字 (OCR 并复制)") {
-                runOCROnImage(img)
+            Button(l10n.t("识别图片文字 (OCR 并复制)", "Extract Text (Offline OCR)")) {
+                if let img = NSImage(contentsOf: item.url) {
+                    runOCROnImage(img)
+                }
             }
         }
         Button("快速预览 (Quick Look)") {
