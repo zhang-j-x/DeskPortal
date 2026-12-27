@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import DeskPortalCore
 
 struct ScratchNote: Identifiable, Codable, Equatable {
     var id: UUID
@@ -7,15 +8,18 @@ struct ScratchNote: Identifiable, Codable, Equatable {
     var content: String
     var updatedAt: Date
     var linkedFilePath: String? = nil
+    var linkedFileMtime: TimeInterval? = nil
 
     var formattedTime: String {
         Self.formatter.string(from: updatedAt)
     }
 
     var isLikelyJSON: Bool {
-        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (trimmed.hasPrefix("{") && trimmed.hasSuffix("}")) ||
-               (trimmed.hasPrefix("[") && trimmed.hasSuffix("]"))
+        JSONTool.isLikelyJSON(content)
+    }
+
+    var lineCount: Int {
+        TextSearchEngine.lineCount(of: content)
     }
 
     var suggestedExtension: String {
@@ -44,10 +48,18 @@ final class EditorStore: ObservableObject {
 
     @Published var notes: [ScratchNote] = []
     @Published var activeNoteID: UUID?
-    @Published var statusMessage: String?
+    @Published private(set) var statusMessage: String?
 
     private let fm = FileManager.default
+    private let ioQueue = DispatchQueue(label: "com.local.DeskPortal.editorIO", qos: .utility)
+    private var dirtyNoteIDs = Set<UUID>()
     private var saveWorkItem: DispatchWorkItem?
+
+    private static let shortTimestampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "HHmmss"
+        return f
+    }()
 
     private var notesDir: URL {
         let base = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -72,7 +84,8 @@ final class EditorStore: ObservableObject {
             )
             notes = [welcome]
             activeNoteID = welcome.id
-            persistNow()
+            dirtyNoteIDs.insert(welcome.id)
+            persistAsync()
         } else {
             activeNoteID = notes.first?.id
         }
@@ -97,6 +110,7 @@ final class EditorStore: ObservableObject {
         guard notes[idx].content != newContent else { return }
         notes[idx].content = newContent
         notes[idx].updatedAt = Date()
+        dirtyNoteIDs.insert(noteID)
         schedulePersist()
     }
 
@@ -105,12 +119,13 @@ final class EditorStore: ObservableObject {
         guard !trimmed.isEmpty, let idx = notes.firstIndex(where: { $0.id == noteID }) else { return }
         notes[idx].title = trimmed
         notes[idx].updatedAt = Date()
-        persistNow()
+        dirtyNoteIDs.insert(noteID)
+        persistAsync()
     }
 
     @discardableResult
     func createBlankNote() -> ScratchNote {
-        let stamp = Self.shortTimestamp()
+        let stamp = Self.shortTimestampFormatter.string(from: Date())
         let note = ScratchNote(
             id: UUID(),
             title: L10n.shared.t("文本-\(stamp)", "Note-\(stamp)"),
@@ -119,12 +134,12 @@ final class EditorStore: ObservableObject {
         )
         notes.insert(note, at: 0)
         activeNoteID = note.id
-        persistNow()
+        dirtyNoteIDs.insert(note.id)
+        persistAsync()
         showStatus(L10n.shared.t("已新建文本草稿", "New note created"))
         return note
     }
 
-    /// Reads current system clipboard text and automatically creates a new persisted text note file.
     @discardableResult
     func createNoteFromClipboard() -> ScratchNote? {
         let pb = NSPasteboard.general
@@ -135,10 +150,8 @@ final class EditorStore: ObservableObject {
         }
 
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isJSON = (trimmed.hasPrefix("{") && trimmed.hasSuffix("}")) ||
-                     (trimmed.hasPrefix("[") && trimmed.hasSuffix("]"))
-        let stamp = Self.shortTimestamp()
-        let autoTitle = isJSON
+        let stamp = Self.shortTimestampFormatter.string(from: Date())
+        let autoTitle = JSONTool.isLikelyJSON(trimmed)
             ? "JSON-\(stamp)"
             : Self.deriveTitle(from: trimmed, fallback: L10n.shared.t("粘贴-\(stamp)", "Paste-\(stamp)"))
 
@@ -150,51 +163,40 @@ final class EditorStore: ObservableObject {
         )
         notes.insert(note, at: 0)
         activeNoteID = note.id
-        persistNow()
+        dirtyNoteIDs.insert(note.id)
+        persistAsync()
         showStatus(L10n.shared.t("已从剪贴板生成「\(autoTitle)」", "Created \"\(autoTitle)\" from clipboard"))
         return note
     }
 
     func deleteNote(id: UUID) {
         let fileURL = notesDir.appendingPathComponent("\(id.uuidString).txt")
-        try? fm.removeItem(at: fileURL)
+        ioQueue.async {
+            try? FileManager.default.removeItem(at: fileURL)
+        }
         notes.removeAll { $0.id == id }
+        dirtyNoteIDs.remove(id)
+        NotificationCenter.default.post(name: .deskPortalNoteDeleted, object: id)
         if notes.isEmpty {
             _ = createBlankNote()
         } else if activeNoteID == id {
             activeNoteID = notes.first?.id
         }
-        persistNow()
+        persistAsync()
         showStatus(L10n.shared.t("已删除草稿", "Note deleted"))
-    }
-
-    func clearAllNotes() {
-        for n in notes {
-            try? fm.removeItem(at: notesDir.appendingPathComponent("\(n.id.uuidString).txt"))
-        }
-        notes.removeAll()
-        _ = createBlankNote()
-        showStatus(L10n.shared.t("已清空全部草稿", "Cleared all notes"))
     }
 
     // MARK: - JSON Format & Minify
 
     func formatJSON(noteID: UUID) {
         guard let idx = notes.firstIndex(where: { $0.id == noteID }) else { return }
-        let raw = notes[idx].content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let data = raw.data(using: .utf8), !raw.isEmpty else {
-            showStatus(L10n.shared.t("内容为空", "Empty content"))
-            return
-        }
         do {
-            let obj = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
-            let prettyData = try JSONSerialization.data(withJSONObject: obj, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-            if let formatted = String(data: prettyData, encoding: .utf8) {
-                notes[idx].content = formatted
-                notes[idx].updatedAt = Date()
-                persistNow()
-                showStatus(L10n.shared.t("JSON 格式化成功", "JSON formatted"))
-            }
+            let formatted = try JSONTool.format(notes[idx].content)
+            notes[idx].content = formatted
+            notes[idx].updatedAt = Date()
+            dirtyNoteIDs.insert(noteID)
+            persistAsync()
+            showStatus(L10n.shared.t("JSON 格式化成功", "JSON formatted"))
         } catch {
             showStatus(L10n.shared.t("JSON 格式错误：\(error.localizedDescription)", "Invalid JSON: \(error.localizedDescription)"))
         }
@@ -202,43 +204,38 @@ final class EditorStore: ObservableObject {
 
     func minifyJSON(noteID: UUID) {
         guard let idx = notes.firstIndex(where: { $0.id == noteID }) else { return }
-        let raw = notes[idx].content.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let data = raw.data(using: .utf8), !raw.isEmpty else { return }
         do {
-            let obj = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
-            let compactData = try JSONSerialization.data(withJSONObject: obj, options: [.withoutEscapingSlashes])
-            if let minified = String(data: compactData, encoding: .utf8) {
-                notes[idx].content = minified
-                notes[idx].updatedAt = Date()
-                persistNow()
-                showStatus(L10n.shared.t("JSON 压缩完成", "JSON minified"))
-            }
+            let minified = try JSONTool.minify(notes[idx].content)
+            notes[idx].content = minified
+            notes[idx].updatedAt = Date()
+            dirtyNoteIDs.insert(noteID)
+            persistAsync()
+            showStatus(L10n.shared.t("JSON 压缩完成", "JSON minified"))
         } catch {
             showStatus(L10n.shared.t("JSON 格式错误：\(error.localizedDescription)", "Invalid JSON: \(error.localizedDescription)"))
         }
     }
 
-    // MARK: - Search & Replace
+    // MARK: - Search & Replace (Unified with TextSearchEngine)
 
     func matchCount(in noteID: UUID, query: String, caseSensitive: Bool = false) -> Int {
-        guard !query.isEmpty, let content = notes.first(where: { $0.id == noteID })?.content else { return 0 }
-        let options: String.CompareOptions = caseSensitive ? [] : [.caseInsensitive]
-        var count = 0
-        var searchRange = content.startIndex..<content.endIndex
-        while let found = content.range(of: query, options: options, range: searchRange) {
-            count += 1
-            searchRange = found.upperBound..<content.endIndex
-        }
-        return count
+        guard let content = notes.first(where: { $0.id == noteID })?.content else { return 0 }
+        return TextSearchEngine.matchRanges(in: content, query: query, caseSensitive: caseSensitive).count
     }
 
-    func replaceFirst(in noteID: UUID, find: String, replaceWith: String, caseSensitive: Bool = false) {
-        guard !find.isEmpty, let idx = notes.firstIndex(where: { $0.id == noteID }) else { return }
-        let options: String.CompareOptions = caseSensitive ? [] : [.caseInsensitive]
-        if let range = notes[idx].content.range(of: find, options: options) {
-            notes[idx].content.replaceSubrange(range, with: replaceWith)
+    func replaceMatch(in noteID: UUID, find: String, at index: Int, replaceWith: String, caseSensitive: Bool = false) {
+        guard let idx = notes.firstIndex(where: { $0.id == noteID }) else { return }
+        if let result = TextSearchEngine.replacingMatch(
+            in: notes[idx].content,
+            query: find,
+            at: index,
+            with: replaceWith,
+            caseSensitive: caseSensitive
+        ) {
+            notes[idx].content = result.newText
             notes[idx].updatedAt = Date()
-            persistNow()
+            dirtyNoteIDs.insert(noteID)
+            persistAsync()
             showStatus(L10n.shared.t("已替换 1 处", "Replaced 1 match"))
         } else {
             showStatus(L10n.shared.t("未找到匹配项", "No match found"))
@@ -246,17 +243,22 @@ final class EditorStore: ObservableObject {
     }
 
     func replaceAll(in noteID: UUID, find: String, replaceWith: String, caseSensitive: Bool = false) {
-        guard !find.isEmpty, let idx = notes.firstIndex(where: { $0.id == noteID }) else { return }
-        let count = matchCount(in: noteID, query: find, caseSensitive: caseSensitive)
-        guard count > 0 else {
+        guard let idx = notes.firstIndex(where: { $0.id == noteID }) else { return }
+        let res = TextSearchEngine.replacingAll(
+            in: notes[idx].content,
+            query: find,
+            with: replaceWith,
+            caseSensitive: caseSensitive
+        )
+        guard res.count > 0 else {
             showStatus(L10n.shared.t("未找到匹配项", "No match found"))
             return
         }
-        let options: String.CompareOptions = caseSensitive ? [] : [.caseInsensitive]
-        notes[idx].content = notes[idx].content.replacingOccurrences(of: find, with: replaceWith, options: options)
+        notes[idx].content = res.newText
         notes[idx].updatedAt = Date()
-        persistNow()
-        showStatus(L10n.shared.t("已全部替换 \(count) 处", "Replaced \(count) matches"))
+        dirtyNoteIDs.insert(noteID)
+        persistAsync()
+        showStatus(L10n.shared.t("已全部替换 \(res.count) 处", "Replaced \(res.count) matches"))
     }
 
     func copyNoteContent(noteID: UUID) {
@@ -267,55 +269,86 @@ final class EditorStore: ObservableObject {
         showStatus(L10n.shared.t("已复制全文", "Copied text"))
     }
 
-    // MARK: - Open Dropped Text File & Save Back
+    // MARK: - Open Dropped Text File & Safe Write-Back
 
     @discardableResult
     func openDroppedFile(_ url: URL) -> ScratchNote? {
-        let stdURL = url.standardizedFileURL
-        // If already opened from this exact file, focus it and reload fresh content
-        if let idx = notes.firstIndex(where: { $0.linkedFilePath == stdURL.path }) {
-            if let fresh = try? String(contentsOf: stdURL, encoding: .utf8) {
-                notes[idx].content = fresh
-                notes[idx].updatedAt = Date()
-            }
-            activeNoteID = notes[idx].id
-            persistNow()
-            showStatus(L10n.shared.t("已重新载入「\(stdURL.lastPathComponent)」", "Reloaded \"\(stdURL.lastPathComponent)\""))
-            return notes[idx]
+        // Resolve symlinks so write-back updates the real target without replacing symlink
+        let resolvedURL = url.resolvingSymlinksInPath().standardizedFileURL
+
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: resolvedURL.path, isDirectory: &isDir), !isDir.boolValue else {
+            showStatus(L10n.shared.t("暂不支持直接拖入文件夹进行编辑", "Folders cannot be opened in text editor"))
+            return nil
         }
 
-        // Guard against huge binary files (> 5 MB)
-        if let attrs = try? fm.attributesOfItem(atPath: stdURL.path),
+        if let attrs = try? fm.attributesOfItem(atPath: resolvedURL.path),
            let size = attrs[.size] as? Int64, size > 5 * 1024 * 1024 {
             showStatus(L10n.shared.t("文件超过 5MB，暂不支持直接编辑", "File exceeds 5MB limit"))
             return nil
         }
 
-        guard let data = try? Data(contentsOf: stdURL),
+        guard let data = try? Data(contentsOf: resolvedURL),
               let content = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
-            showStatus(L10n.shared.t("无法作为文本读取「\(stdURL.lastPathComponent)」", "Cannot read \"\(stdURL.lastPathComponent)\" as text"))
+            showStatus(L10n.shared.t("无法作为文本读取「\(resolvedURL.lastPathComponent)」", "Cannot read \"\(resolvedURL.lastPathComponent)\" as text"))
             return nil
+        }
+
+        let mtime = (try? fm.attributesOfItem(atPath: resolvedURL.path)[.modificationDate] as? Date)?.timeIntervalSince1970
+
+        if let idx = notes.firstIndex(where: { $0.linkedFilePath == resolvedURL.path }) {
+            notes[idx].content = content
+            notes[idx].linkedFileMtime = mtime
+            notes[idx].updatedAt = Date()
+            activeNoteID = notes[idx].id
+            dirtyNoteIDs.insert(notes[idx].id)
+            persistAsync()
+            showStatus(L10n.shared.t("已重新载入「\(resolvedURL.lastPathComponent)」", "Reloaded \"\(resolvedURL.lastPathComponent)\""))
+            return notes[idx]
         }
 
         let note = ScratchNote(
             id: UUID(),
-            title: stdURL.lastPathComponent,
+            title: resolvedURL.lastPathComponent,
             content: content,
             updatedAt: Date(),
-            linkedFilePath: stdURL.path
+            linkedFilePath: resolvedURL.path,
+            linkedFileMtime: mtime
         )
         notes.insert(note, at: 0)
         activeNoteID = note.id
-        persistNow()
-        showStatus(L10n.shared.t("已打开「\(stdURL.lastPathComponent)」", "Opened \"\(stdURL.lastPathComponent)\""))
+        dirtyNoteIDs.insert(note.id)
+        persistAsync()
+        showStatus(L10n.shared.t("已打开「\(resolvedURL.lastPathComponent)」", "Opened \"\(resolvedURL.lastPathComponent)\""))
         return note
     }
 
     func saveBackToLinkedFile(noteID: UUID) {
-        guard let note = notes.first(where: { $0.id == noteID }),
-              let targetURL = note.linkedFileURL else { return }
+        guard let idx = notes.firstIndex(where: { $0.id == noteID }),
+              let targetURL = notes[idx].linkedFileURL else { return }
+
+        // Check for external modification conflict before overwriting
+        if let savedMtime = notes[idx].linkedFileMtime,
+           let diskDate = (try? fm.attributesOfItem(atPath: targetURL.path)[.modificationDate] as? Date),
+           abs(diskDate.timeIntervalSince1970 - savedMtime) > 1.0 {
+            let alert = NSAlert()
+            alert.messageText = L10n.shared.t("原文件已在外部被修改", "Original File Changed on Disk")
+            alert.informativeText = L10n.shared.t(
+                "「\(targetURL.lastPathComponent)」自打开后已被其他程序修改，确定要用当前草稿覆盖吗？",
+                "\"\(targetURL.lastPathComponent)\" was modified externally since opening. Overwrite with current draft?"
+            )
+            alert.addButton(withTitle: L10n.shared.t("覆盖保存", "Overwrite"))
+            alert.addButton(withTitle: L10n.shared.t("取消", "Cancel"))
+            if alert.runModal() != .alertFirstButtonReturn {
+                return
+            }
+        }
+
         do {
-            try note.content.write(to: targetURL, atomically: true, encoding: .utf8)
+            try notes[idx].content.write(to: targetURL, atomically: true, encoding: .utf8)
+            notes[idx].linkedFileMtime = (try? fm.attributesOfItem(atPath: targetURL.path)[.modificationDate] as? Date)?.timeIntervalSince1970
+            dirtyNoteIDs.insert(noteID)
+            persistAsync()
             showStatus(L10n.shared.t("已回写原文件「\(targetURL.lastPathComponent)」", "Saved back to \"\(targetURL.lastPathComponent)\""))
         } catch {
             showStatus(L10n.shared.t("回写失败：\(error.localizedDescription)", "Save back failed: \(error.localizedDescription)"))
@@ -325,17 +358,12 @@ final class EditorStore: ObservableObject {
     // MARK: - Save to Disk / Workspace Folder
 
     func saveNote(_ note: ScratchNote, customName: String, toDirectory dir: URL) {
-        let trimmed = customName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              trimmed != ".",
-              trimmed != "..",
-              !trimmed.contains("/"),
-              !trimmed.contains(":") else {
+        guard let validName = PathValidator.validatedChildName(customName) else {
             showStatus(L10n.shared.t("无效的文件名", "Invalid file name"))
             return
         }
 
-        let fileName = trimmed.contains(".") ? trimmed : "\(trimmed).\(note.suggestedExtension)"
+        let fileName = validName.contains(".") ? validName : "\(validName).\(note.suggestedExtension)"
         try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         var target = dir.appendingPathComponent(fileName)
         if fm.fileExists(atPath: target.path) {
@@ -349,7 +377,7 @@ final class EditorStore: ObservableObject {
                 }
             }
         }
-        guard target.standardizedFileURL.deletingLastPathComponent().path == dir.standardizedFileURL.path else { return }
+        guard PathValidator.isDirectChild(target, of: dir) else { return }
 
         do {
             try note.content.write(to: target, atomically: true, encoding: .utf8)
@@ -377,25 +405,41 @@ final class EditorStore: ObservableObject {
         }
     }
 
-    // MARK: - Persistence
+    func showStatus(_ msg: String) {
+        statusMessage = msg
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { [weak self] in
+            if self?.statusMessage == msg {
+                self?.statusMessage = nil
+            }
+        }
+    }
+
+    // MARK: - Incremental Background Persistence
 
     private func schedulePersist() {
         saveWorkItem?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            self?.persistNow()
+            self?.persistAsync()
         }
         saveWorkItem = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 
-    private func persistNow() {
-        if let data = try? JSONEncoder().encode(notes) {
-            try? data.write(to: indexURL, options: .atomic)
-        }
-        // Also mirror each note as an individual readable .txt/.json file inside notesDir
-        for note in notes {
-            let fileURL = notesDir.appendingPathComponent("\(note.id.uuidString).txt")
-            try? note.content.write(to: fileURL, atomically: true, encoding: .utf8)
+    private func persistAsync() {
+        let notesSnapshot = notes
+        let dirtySnapshot = dirtyNoteIDs
+        dirtyNoteIDs.removeAll()
+        let idxURL = indexURL
+        let dir = notesDir
+
+        ioQueue.async {
+            if let data = try? JSONEncoder().encode(notesSnapshot) {
+                try? data.write(to: idxURL, options: .atomic)
+            }
+            for note in notesSnapshot where dirtySnapshot.contains(note.id) {
+                let fileURL = dir.appendingPathComponent("\(note.id.uuidString).txt")
+                try? note.content.write(to: fileURL, atomically: true, encoding: .utf8)
+            }
         }
     }
 
@@ -408,21 +452,6 @@ final class EditorStore: ObservableObject {
         notes = decoded
     }
 
-    private func showStatus(_ msg: String) {
-        statusMessage = msg
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) { [weak self] in
-            if self?.statusMessage == msg {
-                self?.statusMessage = nil
-            }
-        }
-    }
-
-    private static func shortTimestamp() -> String {
-        let f = DateFormatter()
-        f.dateFormat = "HHmmss"
-        return f.string(from: Date())
-    }
-
     private static func deriveTitle(from text: String, fallback: String) -> String {
         let firstLine = text.components(separatedBy: .newlines).first?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let cleaned = firstLine
@@ -433,93 +462,6 @@ final class EditorStore: ObservableObject {
     }
 }
 
-// MARK: - Line-by-Line Side-by-Side Diff Engine
-
-enum DiffLineKind {
-    case unchanged
-    case removed
-    case added
-    case modified
-}
-
-struct SideBySideDiffRow: Identifiable {
-    let id = UUID()
-    let leftLineNumber: Int?
-    let leftText: String
-    let rightLineNumber: Int?
-    let rightText: String
-    let kind: DiffLineKind
-}
-
-enum TextDiffEngine {
-    static func computeSideBySide(left: String, right: String) -> [SideBySideDiffRow] {
-        let leftLines = left.isEmpty ? [] : left.components(separatedBy: "\n")
-        let rightLines = right.isEmpty ? [] : right.components(separatedBy: "\n")
-        let diff = rightLines.difference(from: leftLines)
-
-        var removedOffsets = Set<Int>()
-        var insertedByOffset: [Int: String] = [:]
-        for change in diff {
-            switch change {
-            case .remove(let offset, _, _):
-                removedOffsets.insert(offset)
-            case .insert(let offset, let element, _):
-                insertedByOffset[offset] = element
-            }
-        }
-
-        var rows: [SideBySideDiffRow] = []
-        var li = 0
-        var ri = 0
-
-        while li < leftLines.count || ri < rightLines.count {
-            var pendingRemoved: [(Int, String)] = []
-            while li < leftLines.count && removedOffsets.contains(li) {
-                pendingRemoved.append((li + 1, leftLines[li]))
-                li += 1
-            }
-
-            var pendingAdded: [(Int, String)] = []
-            while ri < rightLines.count && insertedByOffset[ri] != nil {
-                pendingAdded.append((ri + 1, rightLines[ri]))
-                ri += 1
-            }
-
-            if !pendingRemoved.isEmpty || !pendingAdded.isEmpty {
-                let count = max(pendingRemoved.count, pendingAdded.count)
-                for k in 0..<count {
-                    let lItem = k < pendingRemoved.count ? pendingRemoved[k] : nil
-                    let rItem = k < pendingAdded.count ? pendingAdded[k] : nil
-                    let kind: DiffLineKind
-                    if lItem != nil && rItem != nil {
-                        kind = .modified
-                    } else if lItem != nil {
-                        kind = .removed
-                    } else {
-                        kind = .added
-                    }
-                    rows.append(SideBySideDiffRow(
-                        leftLineNumber: lItem?.0,
-                        leftText: lItem?.1 ?? "",
-                        rightLineNumber: rItem?.0,
-                        rightText: rItem?.1 ?? "",
-                        kind: kind
-                    ))
-                }
-            } else if li < leftLines.count && ri < rightLines.count {
-                rows.append(SideBySideDiffRow(
-                    leftLineNumber: li + 1,
-                    leftText: leftLines[li],
-                    rightLineNumber: ri + 1,
-                    rightText: rightLines[ri],
-                    kind: .unchanged
-                ))
-                li += 1
-                ri += 1
-            } else {
-                break
-            }
-        }
-        return rows
-    }
+extension Notification.Name {
+    static let deskPortalNoteDeleted = Notification.Name("DeskPortalNoteDeleted")
 }

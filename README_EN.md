@@ -39,7 +39,7 @@
 
 ## Download & Install
 
-Download the latest **`DeskPortal-v1.2.0-macOS-arm64.dmg`** from [GitHub Releases](https://github.com/zhang-j-x/DeskPortal/releases/latest), open the DMG, and drag `DeskPortal.app` into your `Applications` folder.
+Download the latest **`DeskPortal-v1.0.0-macOS-arm64.dmg`** from [GitHub Releases](https://github.com/zhang-j-x/DeskPortal/releases/latest), open the DMG, and drag `DeskPortal.app` into your `Applications` folder.
 
 > Since this build is ad-hoc signed, if macOS Gatekeeper warns on first launch, click **Open Anyway** in *System Settings → Privacy & Security* or run `xattr -cr /Applications/DeskPortal.app`.
 

@@ -79,7 +79,13 @@ struct PortalView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .deskPortalFocusSearch)) { note in
             if let targetID = note.object as? UUID, targetID == store.config.id {
-                isSearchFocused = true
+                if store.activeMode == .editor {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        showEditorFindBar = true
+                    }
+                } else {
+                    isSearchFocused = true
+                }
             }
         }
         .sheet(isPresented: $showNewFolderSheet) {
@@ -868,7 +874,8 @@ struct PortalView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
 
                             Button(l10n.t("替换", "Replace")) {
-                                editor.replaceFirst(in: note.id, find: editorFindText, replaceWith: editorReplaceText)
+                                editor.replaceMatch(in: note.id, find: editorFindText, at: editorMatchIndex, replaceWith: editorReplaceText)
+                                editorJumpTrigger += 1
                             }
                             .buttonStyle(.plain)
                             .font(.system(size: 11, weight: .medium))
@@ -943,8 +950,7 @@ struct PortalView: View {
                             .foregroundStyle(Color.accentColor)
                             .lineLimit(1)
                     } else {
-                        let lines = note.content.isEmpty ? 0 : note.content.components(separatedBy: .newlines).count
-                        Text(l10n.t("\(note.content.count) 字 · \(lines) 行 · 双击标签大窗查看", "\(note.content.count) chars · \(lines) lines · Double-click tab to pop out"))
+                        Text(l10n.t("\(note.content.count) 字 · \(note.lineCount) 行 · 双击标签大窗查看", "\(note.content.count) chars · \(note.lineCount) lines · Double-click tab to pop out"))
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -1814,33 +1820,40 @@ struct PortalView: View {
     // MARK: - Image Preview, OCR & Rename Save Helpers
 
     private func runOCROnImage(_ image: NSImage) {
-        clipboard.statusMessage = "正在识别文字…"
-        store.statusMessage = "正在识别文字…"
+        clipboard.showStatus(l10n.t("正在识别文字…", "Recognizing text…"))
+        store.showTransientStatus(l10n.t("正在识别文字…", "Recognizing text…"))
         OCRService.recognizeText(from: image) { result in
             Task { @MainActor in
                 switch result {
                 case .success(let text):
                     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                     if trimmed.isEmpty {
-                        clipboard.statusMessage = "未识别到文字"
-                        store.statusMessage = "未识别到文字"
+                        let emptyMsg = l10n.t("未识别到文字", "No text detected")
+                        clipboard.showStatus(emptyMsg)
+                        store.showTransientStatus(emptyMsg)
                     } else {
                         let pb = NSPasteboard.general
                         pb.clearContents()
                         pb.setString(trimmed, forType: .string)
                         clipboard.addText(trimmed, silentIfDuplicate: true)
-                        let msg = "OCR 已复制 \(trimmed.count) 字"
-                        clipboard.statusMessage = msg
-                        store.statusMessage = msg
+                        let msg = l10n.t("OCR 已复制 \(trimmed.count) 字", "OCR copied \(trimmed.count) chars")
+                        clipboard.showStatus(msg)
+                        store.showTransientStatus(msg)
                     }
                 case .failure(let err):
-                    let msg = "OCR 失败：\(err.localizedDescription)"
-                    clipboard.statusMessage = msg
-                    store.statusMessage = msg
+                    let msg = l10n.t("OCR 失败：\(err.localizedDescription)", "OCR failed: \(err.localizedDescription)")
+                    clipboard.showStatus(msg)
+                    store.showTransientStatus(msg)
                 }
             }
         }
     }
+
+    private static let saveStampFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "yyyyMMdd-HHmmss"
+        return f
+    }()
 
     private func openImagePreview(entry: ClipboardEntry, image: NSImage) {
         ImagePreviewWindowController.shared.show(entry: entry, image: image) {
@@ -1849,9 +1862,7 @@ struct PortalView: View {
     }
 
     private func beginSaveClipboardEntry(_ entry: ClipboardEntry) {
-        let f = DateFormatter()
-        f.dateFormat = "yyyyMMdd-HHmmss"
-        let stamp = f.string(from: entry.createdAt)
+        let stamp = Self.saveStampFormatter.string(from: entry.createdAt)
         saveClipFileName = entry.kind == .image ? "截图-\(stamp)" : "剪贴板-\(stamp)"
         saveClipTargetTabID = store.config.activeTabID
         savingClipEntry = entry
@@ -1956,73 +1967,52 @@ struct PortalView: View {
         .frame(width: 290)
     }
 
-    // MARK: - Drop Handling
+    // MARK: - Unified Drop Handling
 
-    private func handleDropToEditor(providers: [NSItemProvider]) -> Bool {
+    private func extractDroppedFileURLs(from providers: [NSItemProvider], completion: @escaping ([URL]) -> Void) -> Bool {
         let group = DispatchGroup()
         var urls: [URL] = []
         let lock = NSLock()
 
-        for provider in providers {
-            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                group.enter()
-                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                    defer { group.leave() }
-                    var resolved: URL?
-                    if let data = item as? Data {
-                        resolved = URL(dataRepresentation: data, relativeTo: nil)
-                    } else if let url = item as? URL {
-                        resolved = url
-                    }
-                    if let u = resolved {
-                        lock.lock()
-                        urls.append(u)
-                        lock.unlock()
-                    }
+        for provider in providers where provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+            group.enter()
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                defer { group.leave() }
+                let resolved: URL?
+                if let data = item as? Data {
+                    resolved = URL(dataRepresentation: data, relativeTo: nil)
+                } else {
+                    resolved = item as? URL
+                }
+                if let u = resolved {
+                    lock.lock()
+                    urls.append(u)
+                    lock.unlock()
                 }
             }
         }
 
         group.notify(queue: .main) {
-            for u in urls {
-                _ = editor.openDroppedFile(u)
-            }
+            completion(urls)
         }
         return !providers.isEmpty
     }
 
-    private func handleDrop(providers: [NSItemProvider], destinationDir: URL) -> Bool {
-        let copyMode = NSEvent.modifierFlags.contains(.option)
-        let group = DispatchGroup()
-        var urls: [URL] = []
-        let lock = NSLock()
-
-        for provider in providers {
-            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-                group.enter()
-                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                    defer { group.leave() }
-                    var resolved: URL?
-                    if let data = item as? Data {
-                        resolved = URL(dataRepresentation: data, relativeTo: nil)
-                    } else if let url = item as? URL {
-                        resolved = url
-                    }
-                    if let u = resolved {
-                        lock.lock()
-                        urls.append(u)
-                        lock.unlock()
-                    }
-                }
+    private func handleDropToEditor(providers: [NSItemProvider]) -> Bool {
+        extractDroppedFileURLs(from: providers) { urls in
+            for u in urls {
+                _ = editor.openDroppedFile(u)
             }
         }
+    }
 
-        group.notify(queue: .main) {
+    private func handleDrop(providers: [NSItemProvider], destinationDir: URL) -> Bool {
+        let copyMode = NSEvent.modifierFlags.contains(.option)
+        return extractDroppedFileURLs(from: providers) { urls in
             if !urls.isEmpty {
                 store.importDroppedURLs(urls, to: destinationDir, copyInsteadOfMove: copyMode)
             }
         }
-        return !providers.isEmpty
     }
 
     private func opacityLabel(_ value: Double, title: String) -> String {

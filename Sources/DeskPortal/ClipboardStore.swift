@@ -42,7 +42,7 @@ final class ClipboardStore: ObservableObject {
             }
         }
     }
-    @Published var statusMessage: String?
+    @Published private(set) var statusMessage: String?
 
     private let autoCaptureKey = "DeskPortal.Clipboard.AutoCapture.v1"
     private let maxEntries = 100
@@ -150,7 +150,7 @@ final class ClipboardStore: ObservableObject {
         let fileName = "clip-\(UUID().uuidString.prefix(8)).png"
         let fileURL = targetDir.appendingPathComponent(fileName)
 
-        DispatchQueue.global(qos: .userInitiated).async {
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let finalPNG: Data?
             if isAlreadyPNG {
                 finalPNG = rawData
@@ -163,7 +163,7 @@ final class ClipboardStore: ObservableObject {
             do {
                 try dataToWrite.write(to: fileURL, options: .atomic)
                 let decodedImage = NSImage(data: dataToWrite)
-                DispatchQueue.main.async { [weak self] in
+                DispatchQueue.main.async {
                     guard let self = self else { return }
                     if let img = decodedImage {
                         self.imageCache.setObject(img, forKey: fileName as NSString)
@@ -184,7 +184,7 @@ final class ClipboardStore: ObservableObject {
                     }
                 }
             } catch {
-                DispatchQueue.main.async { [weak self] in
+                DispatchQueue.main.async {
                     self?.showStatus(L10n.shared.t("保存截图失败", "Failed to save screenshot"))
                 }
             }
@@ -350,7 +350,7 @@ final class ClipboardStore: ObservableObject {
         }
     }
 
-    private func showStatus(_ msg: String) {
+    func showStatus(_ msg: String) {
         statusMessage = msg
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self] in
             if self?.statusMessage == msg {

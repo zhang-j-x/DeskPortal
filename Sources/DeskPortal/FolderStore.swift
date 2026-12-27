@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import Quartz
+import DeskPortalCore
 
 @MainActor
 final class FolderStore: ObservableObject {
@@ -27,7 +28,7 @@ final class FolderStore: ObservableObject {
     @Published var selectedCategory: FileCategory = .all
     @Published var selectedItemIDs: Set<String> = []
     @Published var activeMode: PortalMode = .files
-    @Published var statusMessage: String?
+    @Published private(set) var statusMessage: String?
     @Published var isDropTargeted: Bool = false
 
     var onConfigChanged: ((PortalConfig) -> Void)?
@@ -53,6 +54,9 @@ final class FolderStore: ObservableObject {
     }
 
     deinit {
+        globalSearchTask?.cancel()
+        refreshDebounceWorkItem?.cancel()
+        workspaceDebounceWorkItem?.cancel()
         if let watcher = folderWatcher {
             watcher.cancel()
         } else if watchedFileDescriptor >= 0 {
@@ -185,21 +189,12 @@ final class FolderStore: ObservableObject {
         onConfigChanged?(config)
     }
 
-    /// Rejects path traversal components (., .., /, :, empty) and verifies target remains inside parent directory.
     private func validatedChildName(_ raw: String) -> String? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              trimmed != ".",
-              trimmed != "..",
-              !trimmed.contains("/"),
-              !trimmed.contains(":") else {
-            return nil
-        }
-        return trimmed
+        PathValidator.validatedChildName(raw)
     }
 
     private func isDirectChild(_ child: URL, of parent: URL) -> Bool {
-        child.standardizedFileURL.deletingLastPathComponent().path == parent.standardizedFileURL.path
+        PathValidator.isDirectChild(child, of: parent)
     }
 
     func changeRootFolder(to url: URL) {
@@ -676,9 +671,9 @@ final class FolderStore: ObservableObject {
             do {
                 try text.write(to: target, atomically: true, encoding: .utf8)
                 reloadFiles()
-                ClipboardStore.shared.statusMessage = "已保存到 \(dir.lastPathComponent)/\(target.lastPathComponent)"
+                ClipboardStore.shared.showStatus("已保存到 \(dir.lastPathComponent)/\(target.lastPathComponent)")
             } catch {
-                ClipboardStore.shared.statusMessage = "保存失败：\(error.localizedDescription)"
+                ClipboardStore.shared.showStatus("保存失败：\(error.localizedDescription)")
             }
         case .image:
             guard let srcURL = ClipboardStore.shared.imageURL(for: entry) else { return }
@@ -688,9 +683,9 @@ final class FolderStore: ObservableObject {
             do {
                 try fm.copyItem(at: srcURL, to: target)
                 reloadFiles()
-                ClipboardStore.shared.statusMessage = "已保存到 \(dir.lastPathComponent)/\(target.lastPathComponent)"
+                ClipboardStore.shared.showStatus("已保存到 \(dir.lastPathComponent)/\(target.lastPathComponent)")
             } catch {
-                ClipboardStore.shared.statusMessage = "保存失败：\(error.localizedDescription)"
+                ClipboardStore.shared.showStatus("保存失败：\(error.localizedDescription)")
             }
         }
     }
@@ -712,20 +707,24 @@ final class FolderStore: ObservableObject {
                 }
                 try fm.copyItem(at: srcURL, to: dest)
                 reloadFiles()
-                ClipboardStore.shared.statusMessage = "已保存：\(dest.lastPathComponent)"
+                ClipboardStore.shared.showStatus("已保存：\(dest.lastPathComponent)")
             } catch {
-                ClipboardStore.shared.statusMessage = "保存失败：\(error.localizedDescription)"
+                ClipboardStore.shared.showStatus("保存失败：\(error.localizedDescription)")
             }
         }
     }
 
-    private static func timestampString() -> String {
+    private static let timestampFormatter: DateFormatter = {
         let f = DateFormatter()
         f.dateFormat = "yyyyMMdd-HHmmss"
-        return f.string(from: Date())
+        return f
+    }()
+
+    private static func timestampString() -> String {
+        timestampFormatter.string(from: Date())
     }
 
-    // MARK: - Global Cross-Tab Search (Debounced Off-Main-Thread)
+    // MARK: - Global Cross-Tab Search (Debounced Off-Main-Thread, Swift 6 Safe)
 
     func refreshGlobalSearch() {
         globalSearchTask?.cancel()
@@ -735,70 +734,75 @@ final class FolderStore: ObservableObject {
             return
         }
 
-        let tabsSnapshot = config.tabs
+        let tabPairs = config.tabs.map { ($0.title, $0.rootPath) }
         let showHidden = config.showHiddenFiles
 
         globalSearchTask = Task.detached(priority: .userInitiated) {
             try? await Task.sleep(nanoseconds: 160_000_000)
             if Task.isCancelled { return }
 
-            let fm = FileManager.default
-            let keys: [URLResourceKey] = [
-                .isDirectoryKey, .isPackageKey, .fileSizeKey, .totalFileSizeKey, .contentModificationDateKey
-            ]
-            let opts: FileManager.DirectoryEnumerationOptions = showHidden
-                ? [.skipsPackageDescendants]
-                : [.skipsHiddenFiles, .skipsPackageDescendants]
-
-            var results: [FileItem] = []
-            var seenPaths = Set<String>()
-
-            for tab in tabsSnapshot {
-                if Task.isCancelled { return }
-                let tabURL = URL(fileURLWithPath: tab.rootPath)
-                guard let enumerator = fm.enumerator(at: tabURL, includingPropertiesForKeys: keys, options: opts) else { continue }
-                for case let fileURL as URL in enumerator {
-                    if Task.isCancelled { return }
-                    let name = fileURL.lastPathComponent
-                    if name == "node_modules" || name == ".git" || name == ".build" {
-                        enumerator.skipDescendants()
-                        continue
-                    }
-                    guard name.localizedStandardContains(query) else { continue }
-                    let stdPath = fileURL.standardizedFileURL.path
-                    guard !seenPaths.contains(stdPath) else { continue }
-                    seenPaths.insert(stdPath)
-
-                    let values = try? fileURL.resourceValues(forKeys: Set(keys))
-                    let isDir = values?.isDirectory ?? false
-                    let isPkg = values?.isPackage ?? false
-                    let size = Int64(values?.fileSize ?? values?.totalFileSize ?? 0)
-                    let modDate = values?.contentModificationDate ?? Date.distantPast
-                    let cat = FileCategory.classify(url: fileURL, isDirectory: isDir && !isPkg)
-
-                    results.append(FileItem(
-                        id: stdPath,
-                        url: fileURL,
-                        name: name,
-                        isDirectory: isDir,
-                        isPackage: isPkg,
-                        size: size,
-                        dateModified: modDate,
-                        category: cat,
-                        fileExtension: fileURL.pathExtension.lowercased(),
-                        sourceTag: tab.title
-                    ))
-                    if results.count >= 200 { break }
-                }
-                if results.count >= 200 { break }
-            }
-
+            let found = Self.scanTabsSynchronously(tabPairs: tabPairs, query: query, showHidden: showHidden)
             if !Task.isCancelled {
                 await MainActor.run { [weak self] in
-                    self?.globalSearchItems = results
+                    self?.globalSearchItems = found
                 }
             }
         }
+    }
+
+    nonisolated private static func scanTabsSynchronously(
+        tabPairs: [(String, String)],
+        query: String,
+        showHidden: Bool
+    ) -> [FileItem] {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [
+            .isDirectoryKey, .isPackageKey, .fileSizeKey, .totalFileSizeKey, .contentModificationDateKey
+        ]
+        let opts: FileManager.DirectoryEnumerationOptions = showHidden
+            ? [.skipsPackageDescendants]
+            : [.skipsHiddenFiles, .skipsPackageDescendants]
+
+        var results: [FileItem] = []
+        var seenPaths = Set<String>()
+
+        for (tabTitle, tabPath) in tabPairs {
+            let tabURL = URL(fileURLWithPath: tabPath)
+            guard let enumerator = fm.enumerator(at: tabURL, includingPropertiesForKeys: keys, options: opts) else { continue }
+            for case let fileURL as URL in enumerator {
+                let name = fileURL.lastPathComponent
+                if name == "node_modules" || name == ".git" || name == ".build" {
+                    enumerator.skipDescendants()
+                    continue
+                }
+                guard name.localizedStandardContains(query) else { continue }
+                let stdPath = fileURL.standardizedFileURL.path
+                guard !seenPaths.contains(stdPath) else { continue }
+                seenPaths.insert(stdPath)
+
+                let values = try? fileURL.resourceValues(forKeys: Set(keys))
+                let isDir = values?.isDirectory ?? false
+                let isPkg = values?.isPackage ?? false
+                let size = Int64(values?.fileSize ?? values?.totalFileSize ?? 0)
+                let modDate = values?.contentModificationDate ?? Date.distantPast
+                let cat = FileCategory.classify(url: fileURL, isDirectory: isDir && !isPkg)
+
+                results.append(FileItem(
+                    id: stdPath,
+                    url: fileURL,
+                    name: name,
+                    isDirectory: isDir,
+                    isPackage: isPkg,
+                    size: size,
+                    dateModified: modDate,
+                    category: cat,
+                    fileExtension: fileURL.pathExtension.lowercased(),
+                    sourceTag: tabTitle
+                ))
+                if results.count >= 200 { return results }
+            }
+        }
+        return results
     }
 
     // MARK: - Sync Workspace Subfolders to Tabs
@@ -898,7 +902,7 @@ final class FolderStore: ObservableObject {
         return proposed
     }
 
-    private func showTransientStatus(_ message: String) {
+    func showTransientStatus(_ message: String) {
         statusMessage = message
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
             if self?.statusMessage == message {

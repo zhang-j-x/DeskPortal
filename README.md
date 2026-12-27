@@ -39,7 +39,7 @@
 
 ## 下载安装
 
-前往 [Releases 页面](https://github.com/zhang-j-x/DeskPortal/releases/latest) 下载最新的 **`DeskPortal-v1.2.0-macOS-arm64.dmg`**，双击打开后将 `DeskPortal.app` 拖入 `Applications`（应用程序）文件夹即可使用。
+前往 [Releases 页面](https://github.com/zhang-j-x/DeskPortal/releases/latest) 下载最新的 **`DeskPortal-v1.0.0-macOS-arm64.dmg`**，双击打开后将 `DeskPortal.app` 拖入 `Applications`（应用程序）文件夹即可使用。
 
 > 首次打开若提示未公证，请在「系统设置 → 隐私与安全性」底部点击「仍要打开」，或执行 `xattr -cr /Applications/DeskPortal.app`。
 

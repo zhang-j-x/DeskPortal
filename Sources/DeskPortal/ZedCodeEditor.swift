@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import DeskPortalCore
 
 /// A lightweight Zed-inspired native code editor with a line-number gutter,
 /// live JSON/YAML/comment syntax highlighting, comfortable line height, and smooth scrolling.
@@ -80,7 +81,14 @@ struct ZedCodeEditor: NSViewRepresentable {
         var needsRehighlight = false
         if textView.string != text && !context.coordinator.isUpdatingFromTextView {
             let selected = textView.selectedRanges
-            textView.string = text
+            let fullRange = NSRange(location: 0, length: (textView.string as NSString).length)
+            // Use undo-preserving replacement so JSON format / Replace All can be undone with Cmd+Z
+            if textView.shouldChangeText(in: fullRange, replacementString: text) {
+                textView.textStorage?.replaceCharacters(in: fullRange, with: text)
+                textView.didChangeText()
+            } else {
+                textView.string = text
+            }
             needsRehighlight = true
             let maxLen = (text as NSString).length
             let clamped = selected.map { val -> NSValue in
@@ -188,21 +196,13 @@ struct ZedCodeEditor: NSViewRepresentable {
                 Self.apply(regex: Self.commentRegex, in: nsStr, range: fullRange, storage: storage, color: commentColor)
             }
 
-            // 7. Search match yellow/orange highlight overlay
+            // 7. Search match yellow/orange highlight overlay (unified with TextSearchEngine)
             var activeRangeToScroll: NSRange?
             let query = parent.searchQuery
             if !query.isEmpty && nsStr.length > 0 {
                 let normalHighlight = NSColor.systemYellow.withAlphaComponent(isDark ? 0.34 : 0.45)
                 let activeHighlight = NSColor.systemOrange.withAlphaComponent(isDark ? 0.72 : 0.78)
-                var ranges: [NSRange] = []
-                var searchLoc = 0
-                while searchLoc < nsStr.length {
-                    let r = nsStr.range(of: query, options: [.caseInsensitive], range: NSRange(location: searchLoc, length: nsStr.length - searchLoc))
-                    if r.location == NSNotFound || r.length == 0 { break }
-                    ranges.append(r)
-                    searchLoc = r.location + r.length
-                    if ranges.count >= 500 { break }
-                }
+                let ranges = TextSearchEngine.matchRanges(in: raw, query: query, caseSensitive: false)
                 if !ranges.isEmpty {
                     let safeIdx = ((parent.activeMatchIndex % ranges.count) + ranges.count) % ranges.count
                     for (idx, r) in ranges.enumerated() {
@@ -247,7 +247,8 @@ struct ZedCodeEditor: NSViewRepresentable {
         private static let stringRegex = try? NSRegularExpression(pattern: "\"(?:\\\\.|[^\"\\\\\\n])*\"")
         private static let jsonKeyRegex = try? NSRegularExpression(pattern: "(\"(?:\\\\.|[^\"\\\\\\n])*\")\\s*:")
         private static let yamlKeyRegex = try? NSRegularExpression(pattern: "(?m)^\\s*([A-Za-z0-9_.\\-]+)\\s*:(?=\\s|$)")
-        private static let commentRegex = try? NSRegularExpression(pattern: "(?m)(?:^|\\s)(#.*$|//.*$)")
+        // Avoid matching "//" inside http:// or https:// URLs as comments
+        private static let commentRegex = try? NSRegularExpression(pattern: "(?m)(?:^|[ \\t])(#.*$|(?<!:)//.*$)")
     }
 }
 
@@ -403,15 +404,19 @@ final class LineNumberRulerView: NSRulerView {
         }
     }
 
-    private func drawLineNumber(_ number: Int, y: CGFloat, font: NSFont, color: NSColor) {
+    private static let rightAlignedParagraphStyle: NSParagraphStyle = {
         let style = NSMutableParagraphStyle()
         style.alignment = .right
+        return style
+    }()
+
+    private func drawLineNumber(_ number: Int, y: CGFloat, font: NSFont, color: NSColor) {
         let attrStr = NSAttributedString(
             string: "\(number)",
             attributes: [
                 .font: font,
                 .foregroundColor: color,
-                .paragraphStyle: style
+                .paragraphStyle: Self.rightAlignedParagraphStyle
             ]
         )
         attrStr.draw(in: NSRect(x: 0, y: y, width: ruleThickness - 8, height: 16))
