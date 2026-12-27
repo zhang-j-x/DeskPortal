@@ -1087,11 +1087,11 @@ private struct LargeNoteEditorView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // Top bar
+            // Top bar (Zed One Dark minimal style)
             HStack(spacing: 8) {
-                Image(systemName: "doc.text.fill")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.purple)
+                Image(systemName: "doc.text")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.75))
 
                 if let note = currentNote {
                     TextField(l10n.t("标题", "Title"), text: Binding(
@@ -1110,10 +1110,11 @@ private struct LargeNoteEditorView: View {
                 } label: {
                     Label(l10n.t("查找替换", "Find"), systemImage: "magnifyingglass")
                         .font(.system(size: 11, weight: .medium))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(showFindBar ? Color.accentColor.opacity(0.35) : Color.white.opacity(0.1))
-                        .clipShape(Capsule())
+                        .foregroundStyle(.white.opacity(0.9))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4.5)
+                        .background(showFindBar ? Color.white.opacity(0.2) : Color.white.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut("f", modifiers: .command)
@@ -1121,13 +1122,13 @@ private struct LargeNoteEditorView: View {
                 Button {
                     editor.formatJSON(noteID: noteID)
                 } label: {
-                    Text("{ } JSON")
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color.purple.opacity(0.28))
-                        .foregroundStyle(Color.purple.opacity(0.95))
-                        .clipShape(Capsule())
+                    Label("JSON", systemImage: "curlybraces")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4.5)
+                        .background(Color.white.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .help(l10n.t("格式化 JSON", "Pretty-print JSON"))
@@ -1137,10 +1138,11 @@ private struct LargeNoteEditorView: View {
                 } label: {
                     Text(l10n.t("压缩", "Minify"))
                         .font(.system(size: 11, weight: .medium))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Color.white.opacity(0.1))
-                        .clipShape(Capsule())
+                        .foregroundStyle(.white.opacity(0.9))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4.5)
+                        .background(Color.white.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
 
@@ -1149,9 +1151,10 @@ private struct LargeNoteEditorView: View {
                 } label: {
                     Image(systemName: "doc.on.doc")
                         .font(.system(size: 11.5))
-                        .frame(width: 24, height: 24)
-                        .background(Color.white.opacity(0.1))
-                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .foregroundStyle(.white.opacity(0.85))
+                        .frame(width: 26, height: 24)
+                        .background(Color.white.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
                 .buttonStyle(.plain)
                 .help(l10n.t("复制全文", "Copy all"))
@@ -1162,11 +1165,11 @@ private struct LargeNoteEditorView: View {
                     } label: {
                         Label(l10n.t("保存", "Save"), systemImage: "square.and.arrow.down")
                             .font(.system(size: 11, weight: .medium))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(Color.accentColor)
                             .foregroundStyle(.white)
-                            .clipShape(Capsule())
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 4.5)
+                            .background(Color.accentColor)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
                     }
                     .buttonStyle(.plain)
                 }
@@ -1175,17 +1178,17 @@ private struct LargeNoteEditorView: View {
                     onClose()
                 } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(.white.opacity(0.75))
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.7))
                         .frame(width: 24, height: 24)
-                        .background(Color.white.opacity(0.08))
+                        .background(Color.white.opacity(0.07))
                         .clipShape(Circle())
                 }
                 .buttonStyle(.plain)
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(Color.white.opacity(0.06))
+            .background(Color(red: 0.14, green: 0.15, blue: 0.19))
 
             if showFindBar {
                 HStack(spacing: 8) {
@@ -1252,11 +1255,10 @@ private struct LargeNoteEditorView: View {
             .padding(.vertical, 7)
             .background(Color.white.opacity(0.04))
         }
-        .background(VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow))
-        .background(Color(red: 0.07, green: 0.09, blue: 0.15).opacity(0.86))
+        .background(Color(red: 0.11, green: 0.12, blue: 0.15))
         .overlay(
             RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.purple.opacity(0.45), lineWidth: 1)
+                .strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
         )
         .background(
             Button("") { onClose() }

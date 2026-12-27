@@ -213,6 +213,40 @@ final class ZedTextView: NSTextView {
         super.didChangeText()
         enclosingScrollView?.verticalRulerView?.needsDisplay = true
     }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if let key = event.charactersIgnoringModifiers?.lowercased() {
+            if flags == .command {
+                switch key {
+                case "v":
+                    paste(nil)
+                    return true
+                case "c":
+                    copy(nil)
+                    return true
+                case "x":
+                    cut(nil)
+                    return true
+                case "a":
+                    selectAll(nil)
+                    return true
+                case "z":
+                    undoManager?.undo()
+                    return true
+                default:
+                    break
+                }
+            } else if flags == [.command, .shift] && key == "z" {
+                undoManager?.redo()
+                return true
+            } else if flags == .control && key == "v" {
+                paste(nil)
+                return true
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 }
 
 /// Zed-style minimal line number gutter view
@@ -256,6 +290,11 @@ final class LineNumberRulerView: NSRulerView {
         guard let textView = textView,
               let layoutManager = textView.layoutManager,
               let textContainer = textView.textContainer else { return }
+
+        // Match editor background cleanly instead of a harsh dark strip
+        (isDark ? NSColor(calibratedRed: 0.11, green: 0.12, blue: 0.15, alpha: 0.35)
+                : NSColor(calibratedWhite: 0.96, alpha: 0.35)).setFill()
+        rect.fill()
 
         // Subtle separator line on right edge of gutter
         let sepColor = isDark ? NSColor.white.withAlphaComponent(0.07) : NSColor.black.withAlphaComponent(0.08)
