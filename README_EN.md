@@ -5,8 +5,8 @@
 <h1 align="center">DeskPortal</h1>
 
 <p align="center">
-  A lightweight, zero-dependency native macOS desktop folder portal, global clipboard manager, and Snipaste-style screenshot &amp; OCR utility.<br/>
-  <strong>Keep files effortlessly accessible right on your desktop without cluttering your macOS Desktop or polluting iCloud Drive sync.</strong>
+  A lightweight, zero-dependency native macOS 3-in-1 desktop productivity workspace:<br/>
+  <strong>Desktop Folder Portal · Zed-Style Text/JSON Editor &amp; Diff · Global Clipboard, Screenshot Pin &amp; Offline OCR</strong>
 </p>
 
 <p align="center">
@@ -26,17 +26,20 @@
 
 ## Preview
 
-### Desktop Folder Portal (iCloud-Free · Multi-Tab · Liquid Glass)
+### 1. 3-in-1 Desktop Workspace (Clipboard · Editor · Files)
 ![DeskPortal Folder Portal Preview](docs/images/portal-preview-en.png)
 
-### Global Clipboard · Pinned Screenshot Annotation · Text Notes · Offline OCR
+### 2. Zed-Style Text/JSON Editor · Live Search Highlight · Inline Char-Level Diff
+![DeskPortal Editor & Diff Preview](docs/images/editor-diff-preview-en.png)
+
+### 3. Global Clipboard · Pinned Screenshot Annotation · Text Notes · Offline OCR
 ![DeskPortal Clipboard & OCR Preview](docs/images/clipboard-ocr-preview-en.png)
 
 ---
 
 ## Download & Install
 
-Download the latest **`DeskPortal-v1.0.0-macOS-arm64.dmg`** from [GitHub Releases](https://github.com/zhang-j-x/DeskPortal/releases/latest), open the DMG, and drag `DeskPortal.app` into your `Applications` folder.
+Download the latest **`DeskPortal-v1.2.0-macOS-arm64.dmg`** from [GitHub Releases](https://github.com/zhang-j-x/DeskPortal/releases/latest), open the DMG, and drag `DeskPortal.app` into your `Applications` folder.
 
 > Since this build is ad-hoc signed, if macOS Gatekeeper warns on first launch, click **Open Anyway** in *System Settings → Privacy & Security* or run `xattr -cr /Applications/DeskPortal.app`.
 
@@ -46,24 +49,28 @@ Download the latest **`DeskPortal-v1.0.0-macOS-arm64.dmg`** from [GitHub Release
 
 ### 1. Desktop Folder Portal (Keep iCloud Desktop Clean)
 - **True Desktop Layer Pinning**: Sits natively above your wallpaper and strictly beneath normal app windows. One-click toggle for **Float on Top** and **Lock Position & Size**.
-- **Isolated Local Workspace**: Maps to `~/LocalDesk` by default (outside iCloud Desktop sync) with built-in **multi-tab subfolder workspaces** (`default` + custom tabs mapped to `~/LocalDesk/<name>`, bi-directionally synced with Finder).
-- **Effortless Drag & Drop**: Drag files in (move by default, hold `Option` to copy), drag files out to any app, or drop files directly onto another tab chip to organize.
-- **Fast Search & Filtering**: Instant current-folder or cross-tab global search, file-type category pills, multi-column sorting, list/grid views, pinned files, Quick Look (`Space`), and native context menus.
+- **Isolated Local Workspace**: Maps to `~/LocalDesk` by default (outside iCloud Desktop sync) with **multi-tab subfolder workspaces** (`default` + custom tabs mapped to `~/LocalDesk/<name>`, bi-directionally synced with Finder).
+- **Effortless Drag & Drop**: Drag files in (move by default, hold `Option` to copy), drag files out to any app, or drop files directly onto another tab chip.
+- **Fast Async Search & Filtering**: Instant current-folder or debounced off-main-thread cross-tab search, file-type category pills, multi-column sorting, list/grid views, pinned files, Quick Look (`Space`), and native context menus.
 
-### 2. Global Clipboard & Quick Notes
-- **Instant Paste Capture**: Press **`Ctrl + V`** anywhere inside DeskPortal (or `⌘V` in the Clipboard tab) to store text, code snippets, URLs, or screenshots; optional ⚡ **Auto-Capture** monitors global copies automatically.
-- **Organize & Export**: Click any card to copy back, pin important snippets to protect them from clearing, clear unpinned or all items, search history, and rename-save directly into any workspace tab folder.
-- **Floating Text Pins**: Pin any text snippet or error log onto your screen as a draggable floating note.
+### 2. Zed-Style Text/JSON Editor & Side-by-Side Diff
+- **Paste-to-Note & Drag-to-Open Files**: Press `Ctrl + V` (or click paste) in Editor mode to auto-create a persisted note; drop `.json`, `.yml`, `.log`, `.md`, or `.txt` files directly into the editor to inspect/edit and write back to the original file or save as new.
+- **Zed-Inspired Code Experience**: Crisp line-number gutter (active line highlight), live syntax highlighting (JSON/YAML keys, strings, numbers, booleans, comments), full `⌘Z/⌘C/⌘V/⌘A` shortcuts, and one-click **Pretty-print / Minify JSON**.
+- **Live Search Highlight & Jump**: Highlights all matches in yellow and the active match in orange with smooth scroll-to-match & native find indicator, plus `↑/↓`, Enter jump, Replace, and Replace All.
+- **Pop-Out Editor & Char-Level Diff**: Double-click any note tab to pop out a Zed One Dark large editor; click **`Diff`** for a side-by-side comparison window with **inline character-level diff highlights (green additions / red deletions)**, "Changes only" filter, and one-click **Format Both JSON**.
 
-### 3. Snipaste-Grade Screenshot, Pinning, Annotation & Offline OCR
-- **Single-Drag Region Capture**: Hold **`Option + Left Click`** and drag directly from your cursor to capture on mouse release (also supports **`Option + A`** for macOS interactive region/window capture).
-- **Multi-Image Compare Pinning**: Open multiple borderless floating image pins simultaneously—scroll wheel to resize smoothly, drag freely across spaces, and toggle **55% ghost opacity** for pixel overlay comparison.
-- **Built-in Image Annotation**: Draw **rectangles, arrows, and mosaic blur** directly on pinned screenshots (with undo), composited into crisp PNGs on copy or save.
-- **Offline OCR (Apple Vision)**: One-click local offline Chinese & English text extraction directly from pinned screenshots, clipboard cards, or image files.
+### 3. Global Clipboard & Quick Notes
+- **Privacy-Aware Auto-Capture**: Press `Ctrl + V` (or `⌘V` in Clipboard tab) to store snippets or screenshots; optional ⚡ auto-capture automatically ignores concealed/transient entries from password managers (1Password, Keychain, Bitwarden).
+- **Organize & Export**: Click to copy back, pin important items, clear unpinned or all items, rename-save into any workspace folder tab, or pin any text snippet onto your screen as a floating note.
 
-### 4. Liquid Glass UI, Bilingual Support & Native Integration
+### 4. Snipaste-Grade Screenshot, Pinning, Annotation & Offline OCR
+- **Single-Drag Region Capture**: Hold **`Option + Left Click`** and drag directly from your cursor to capture on release (also supports **`Option + A`** interactive region/window capture).
+- **Multi-Image Compare Pinning**: Open multiple borderless floating image pins simultaneously—aspect-ratio scroll-wheel zoom, free dragging, and **55% ghost opacity** overlay comparison.
+- **Built-in Annotation & Offline OCR**: Draw **rectangles, arrows, and mosaic blur** composited into crisp PNGs; local offline Chinese & English OCR powered by Apple Vision.
+
+### 5. Liquid Glass UI, Bilingual Support & Native Integration
 - 4 built-in frosted glass themes (**Midnight / Adaptive / Glacier / Minimal**) plus opacity presets.
-- Built-in **English / 简体中文** live language switching (Follow System / English / Simplified Chinese) with zero restart required.
+- Live **English / 简体中文** language switching (Follow System / English / Simplified Chinese) with zero restart required.
 - Menu bar utility with native **Launch at Login** (`SMAppService`).
 
 ---
@@ -75,9 +82,9 @@ Download the latest **`DeskPortal-v1.0.0-macOS-arm64.dmg`** from [GitHub Release
 | `Option + D` | Globally summon DeskPortal to front / press again (or `Esc`) to return to desktop layer |
 | `Option + Left Drag` | Single-drag region screenshot from cursor position and auto-pin |
 | `Option + A` | Interactive region / window screenshot |
-| `Ctrl + V` | Paste current system clipboard into the Clipboard tab |
-| `⌘V` | Paste clipboard as file in Folder tabs, or add entry in Clipboard tab |
-| `⌘F` | Focus search bar |
+| `Ctrl + V` | Auto-create a text note in Editor mode, or paste into Clipboard tab |
+| `⌘V` | Paste clipboard as file in Files, add entry in Clipboard, or paste text in Editor |
+| `⌘F` | Focus search bar / toggle Find & Replace |
 | `↑ / ↓` / `Enter` / `Space` | Navigate / Open / Quick Look preview |
 | `⌘⌫` | Move selected items to Trash |
 
@@ -100,11 +107,6 @@ cd DeskPortal
 ./scripts/build_app.sh --install
 ```
 
-### macOS Permissions (for Screenshots)
-To use screen capture and `Option + Left Drag` globally, enable `/Applications/DeskPortal.app` under **System Settings → Privacy & Security**:
-1. **Screen & System Audio Recording** (required for capturing screen pixels).
-2. **Accessibility** (required for global `Option + Left Drag` detection).
-
 ---
 
 ## Project Structure
@@ -117,18 +119,22 @@ DeskPortal/
 ├── LICENSE                       # MIT License
 ├── scripts/
 │   └── build_app.sh              # Build, bundle .app, and optional install script
+├── docs/images/                  # Clean zero-privacy bilingual preview images
 ├── Resources/
 │   ├── AppIcon_1024.png          # 1024px source icon
 │   └── AppIcon.icns              # macOS multi-resolution iconset
 └── Sources/
     └── DeskPortal/
-        ├── AppMain.swift         # Entry point, menu bar & launch-at-login
-        ├── Models.swift          # Config, categories, sorting & theme models
-        ├── FolderStore.swift     # Directory watcher, cross-tab search & file ops
-        ├── ClipboardStore.swift  # Clipboard persistence, auto-capture & Vision OCR
-        ├── DesktopWindow.swift   # Desktop-level window, image pin/annotator & text pins
+        ├── AppMain.swift         # Entry point, menu bar, Edit shortcuts & launch-at-login
+        ├── L10n.swift            # Live English/Chinese localization engine
+        ├── Models.swift          # Config, categories, sorting, themes & icon cache
+        ├── FolderStore.swift     # Directory watcher, async cross-tab search & file ops
+        ├── ClipboardStore.swift  # Clipboard persistence, privacy filter & Vision OCR
+        ├── EditorStore.swift     # Note persistence, file write-back, JSON & Diff engine
+        ├── ZedCodeEditor.swift   # Zed-style native gutter, syntax highlight & search jump
+        ├── DesktopWindow.swift   # Desktop window, image pin/annotator, editor & Diff window
         ├── HotKeyManager.swift   # Global hotkeys & Option+Left-Drag capture
-        └── PortalView.swift      # SwiftUI Liquid Glass interface
+        └── PortalView.swift      # SwiftUI 3-in-1 Liquid Glass interface
 ```
 
 ---
