@@ -1,0 +1,337 @@
+import SwiftUI
+import AppKit
+
+/// A lightweight Zed-inspired native code editor with a line-number gutter,
+/// live JSON/YAML/comment syntax highlighting, comfortable line height, and smooth scrolling.
+struct ZedCodeEditor: NSViewRepresentable {
+    @Binding var text: String
+    var fontSize: CGFloat = 12.5
+    var isDark: Bool = true
+    var placeholder: String = ""
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(self)
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+        scrollView.autohidesScrollers = true
+        scrollView.scrollerStyle = .overlay
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+
+        let textView = ZedTextView()
+        textView.delegate = context.coordinator
+        textView.isEditable = true
+        textView.isSelectable = true
+        textView.allowsUndo = true
+        textView.isRichText = false
+        textView.usesFindBar = true
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.isAutomaticSpellingCorrectionEnabled = false
+        textView.drawsBackground = false
+        textView.textContainerInset = NSSize(width: 8, height: 10)
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.containerSize = NSSize(width: scrollView.contentSize.width, height: CGFloat.greatestFiniteMagnitude)
+
+        let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        textView.font = font
+        textView.insertionPointColor = isDark ? .white : .black
+        textView.typingAttributes = Self.baseAttributes(font: font, isDark: isDark)
+
+        scrollView.documentView = textView
+
+        // Add Zed-style line number gutter
+        let ruler = LineNumberRulerView(textView: textView, isDark: isDark)
+        scrollView.verticalRulerView = ruler
+        scrollView.hasVerticalRuler = true
+        scrollView.rulersVisible = true
+
+        context.coordinator.textView = textView
+        context.coordinator.ruler = ruler
+
+        textView.string = text
+        context.coordinator.applyHighlighting(force: true)
+
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        guard let textView = context.coordinator.textView else { return }
+        context.coordinator.ruler?.isDark = isDark
+        textView.insertionPointColor = isDark ? .white : .black
+
+        if textView.string != text && !context.coordinator.isUpdatingFromTextView {
+            let selected = textView.selectedRanges
+            textView.string = text
+            context.coordinator.applyHighlighting(force: true)
+            let maxLen = (text as NSString).length
+            let clamped = selected.map { val -> NSValue in
+                let r = val.rangeValue
+                let loc = min(r.location, maxLen)
+                let len = min(r.length, maxLen - loc)
+                return NSValue(range: NSRange(location: loc, length: len))
+            }
+            if !clamped.isEmpty {
+                textView.selectedRanges = clamped
+            }
+            context.coordinator.ruler?.needsDisplay = true
+        }
+    }
+
+    static func baseAttributes(font: NSFont, isDark: Bool) -> [NSAttributedString.Key: Any] {
+        let style = NSMutableParagraphStyle()
+        style.lineHeightMultiple = 1.38
+        return [
+            .font: font,
+            .foregroundColor: isDark
+                ? NSColor(calibratedWhite: 0.91, alpha: 1.0)
+                : NSColor(calibratedWhite: 0.14, alpha: 1.0),
+            .paragraphStyle: style
+        ]
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: ZedCodeEditor
+        weak var textView: ZedTextView?
+        weak var ruler: LineNumberRulerView?
+        var isUpdatingFromTextView = false
+        private var highlightWorkItem: DispatchWorkItem?
+
+        init(_ parent: ZedCodeEditor) {
+            self.parent = parent
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let tv = textView else { return }
+            isUpdatingFromTextView = true
+            parent.text = tv.string
+            isUpdatingFromTextView = false
+            ruler?.needsDisplay = true
+            scheduleHighlight()
+        }
+
+        func textViewDidChangeSelection(_ notification: Notification) {
+            ruler?.needsDisplay = true
+        }
+
+        private func scheduleHighlight() {
+            highlightWorkItem?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                self?.applyHighlighting(force: false)
+            }
+            highlightWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
+        }
+
+        func applyHighlighting(force: Bool) {
+            guard let tv = textView, let storage = tv.textStorage else { return }
+            let raw = tv.string
+            let nsStr = raw as NSString
+            let fullRange = NSRange(location: 0, length: nsStr.length)
+            let font = NSFont.monospacedSystemFont(ofSize: parent.fontSize, weight: .regular)
+            let isDark = parent.isDark
+
+            storage.beginEditing()
+            storage.setAttributes(ZedCodeEditor.baseAttributes(font: font, isDark: isDark), range: fullRange)
+
+            // Skip regex highlighting on huge files (>120 KB) to keep typing 120fps
+            if nsStr.length > 0 && nsStr.length <= 120_000 {
+                let keyColor = isDark
+                    ? NSColor(calibratedRed: 0.93, green: 0.48, blue: 0.52, alpha: 1.0) // Zed coral-red keys
+                    : NSColor(calibratedRed: 0.72, green: 0.20, blue: 0.26, alpha: 1.0)
+                let stringColor = isDark
+                    ? NSColor(calibratedRed: 0.56, green: 0.82, blue: 0.58, alpha: 1.0) // Zed sage green strings
+                    : NSColor(calibratedRed: 0.14, green: 0.50, blue: 0.24, alpha: 1.0)
+                let numberBoolColor = isDark
+                    ? NSColor(calibratedRed: 0.88, green: 0.66, blue: 0.42, alpha: 1.0) // Warm amber numbers/bools
+                    : NSColor(calibratedRed: 0.68, green: 0.36, blue: 0.08, alpha: 1.0)
+                let commentColor = isDark
+                    ? NSColor(calibratedRed: 0.54, green: 0.60, blue: 0.68, alpha: 0.9) // Soft slate comments
+                    : NSColor(calibratedRed: 0.46, green: 0.50, blue: 0.56, alpha: 1.0)
+                let punctColor = isDark
+                    ? NSColor(calibratedWhite: 0.62, alpha: 1.0)
+                    : NSColor(calibratedWhite: 0.45, alpha: 1.0)
+
+                // 1. Punctuation / braces
+                Self.apply(regex: Self.punctRegex, in: nsStr, range: fullRange, storage: storage, color: punctColor)
+                // 2. Numbers & booleans & null
+                Self.apply(regex: Self.numberBoolRegex, in: nsStr, range: fullRange, storage: storage, color: numberBoolColor)
+                // 3. Double-quoted strings (values)
+                Self.apply(regex: Self.stringRegex, in: nsStr, range: fullRange, storage: storage, color: stringColor)
+                // 4. JSON keys ("key":)
+                Self.apply(regex: Self.jsonKeyRegex, in: nsStr, range: fullRange, storage: storage, color: keyColor, captureGroup: 1)
+                // 5. YAML keys (key:)
+                Self.apply(regex: Self.yamlKeyRegex, in: nsStr, range: fullRange, storage: storage, color: keyColor, captureGroup: 1)
+                // 6. Comments (# ... or // ...)
+                Self.apply(regex: Self.commentRegex, in: nsStr, range: fullRange, storage: storage, color: commentColor)
+            }
+
+            storage.endEditing()
+            ruler?.needsDisplay = true
+        }
+
+        private static func apply(
+            regex: NSRegularExpression?,
+            in text: NSString,
+            range: NSRange,
+            storage: NSTextStorage,
+            color: NSColor,
+            captureGroup: Int = 0
+        ) {
+            guard let regex = regex else { return }
+            regex.enumerateMatches(in: text as String, options: [], range: range) { match, _, _ in
+                guard let m = match, captureGroup < m.numberOfRanges else { return }
+                let r = m.range(at: captureGroup)
+                if r.location != NSNotFound && r.length > 0 {
+                    storage.addAttribute(.foregroundColor, value: color, range: r)
+                }
+            }
+        }
+
+        private static let punctRegex = try? NSRegularExpression(pattern: "[\\{\\}\\[\\],:]")
+        private static let numberBoolRegex = try? NSRegularExpression(pattern: "\\b(true|false|null|-?\\d+(?:\\.\\d+)?)\\b")
+        private static let stringRegex = try? NSRegularExpression(pattern: "\"(?:\\\\.|[^\"\\\\\\n])*\"")
+        private static let jsonKeyRegex = try? NSRegularExpression(pattern: "(\"(?:\\\\.|[^\"\\\\\\n])*\")\\s*:")
+        private static let yamlKeyRegex = try? NSRegularExpression(pattern: "(?m)^\\s*([A-Za-z0-9_.\\-]+)\\s*:(?=\\s|$)")
+        private static let commentRegex = try? NSRegularExpression(pattern: "(?m)(?:^|\\s)(#.*$|//.*$)")
+    }
+}
+
+final class ZedTextView: NSTextView {
+    override func didChangeText() {
+        super.didChangeText()
+        enclosingScrollView?.verticalRulerView?.needsDisplay = true
+    }
+}
+
+/// Zed-style minimal line number gutter view
+final class LineNumberRulerView: NSRulerView {
+    weak var textView: NSTextView?
+    var isDark: Bool {
+        didSet { needsDisplay = true }
+    }
+
+    init(textView: NSTextView, isDark: Bool) {
+        self.textView = textView
+        self.isDark = isDark
+        super.init(scrollView: textView.enclosingScrollView, orientation: .verticalRuler)
+        self.clientView = textView
+        self.ruleThickness = 36
+
+        if let clip = textView.enclosingScrollView?.contentView {
+            clip.postsBoundsChangedNotifications = true
+            NotificationCenter.default.addObserver(
+                self,
+                selector: #selector(boundsDidChange),
+                name: NSView.boundsDidChangeNotification,
+                object: clip
+            )
+        }
+    }
+
+    required init(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
+    }
+
+    @objc private func boundsDidChange() {
+        needsDisplay = true
+    }
+
+    override func drawHashMarksAndLabels(in rect: NSRect) {
+        guard let textView = textView,
+              let layoutManager = textView.layoutManager,
+              let textContainer = textView.textContainer else { return }
+
+        // Subtle separator line on right edge of gutter
+        let sepColor = isDark ? NSColor.white.withAlphaComponent(0.07) : NSColor.black.withAlphaComponent(0.08)
+        sepColor.setFill()
+        NSRect(x: bounds.maxX - 0.5, y: rect.minY, width: 0.5, height: rect.height).fill()
+
+        let visibleRect = scrollView?.documentVisibleRect ?? textView.visibleRect
+        let visibleGlyphRange = layoutManager.glyphRange(forBoundingRect: visibleRect, in: textContainer)
+        let firstVisibleCharIndex = layoutManager.characterIndexForGlyph(at: visibleGlyphRange.location)
+
+        let nsString = textView.string as NSString
+        let totalLength = nsString.length
+
+        // Count line number up to firstVisibleCharIndex
+        var lineNumber = 1
+        var idx = 0
+        while idx < firstVisibleCharIndex && idx < totalLength {
+            let lineRange = nsString.lineRange(for: NSRange(location: idx, length: 0))
+            idx = NSMaxRange(lineRange)
+            lineNumber += 1
+        }
+
+        // Determine active cursor line for subtle highlight
+        let cursorLoc = textView.selectedRange().location
+        let normalColor = isDark ? NSColor.white.withAlphaComponent(0.32) : NSColor.black.withAlphaComponent(0.34)
+        let activeColor = isDark ? NSColor.white.withAlphaComponent(0.82) : NSColor.black.withAlphaComponent(0.82)
+        let font = NSFont.systemFont(ofSize: 10.5, weight: .regular)
+        let insetTop = textView.textContainerInset.height
+
+        var charIndex = firstVisibleCharIndex
+        let endCharIndex = min(totalLength, NSMaxRange(layoutManager.characterRange(forGlyphRange: visibleGlyphRange, actualGlyphRange: nil)))
+
+        if totalLength == 0 {
+            drawLineNumber(1, y: insetTop - visibleRect.origin.y, font: font, color: activeColor)
+            return
+        }
+
+        while charIndex <= endCharIndex {
+            let lineRange = nsString.lineRange(for: NSRange(location: min(charIndex, totalLength), length: 0))
+            let glyphIndex = layoutManager.glyphIndexForCharacter(at: lineRange.location)
+            if glyphIndex < layoutManager.numberOfGlyphs {
+                let lineRect = layoutManager.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: nil, withoutAdditionalLayout: true)
+                let y = lineRect.minY + insetTop - visibleRect.origin.y + 1.5
+                let isCurrentLine = cursorLoc >= lineRange.location && cursorLoc <= NSMaxRange(lineRange)
+                drawLineNumber(lineNumber, y: y, font: font, color: isCurrentLine ? activeColor : normalColor)
+            }
+            let nextIndex = NSMaxRange(lineRange)
+            if nextIndex == charIndex { break }
+            charIndex = nextIndex
+            lineNumber += 1
+            if charIndex >= totalLength {
+                // Handle trailing newline empty line
+                if nsString.character(at: totalLength - 1) == 10 {
+                    let extraRect = layoutManager.extraLineFragmentRect
+                    if extraRect.height > 0 {
+                        let y = extraRect.minY + insetTop - visibleRect.origin.y + 1.5
+                        let isCurrentLine = (cursorLoc == totalLength)
+                        drawLineNumber(lineNumber, y: y, font: font, color: isCurrentLine ? activeColor : normalColor)
+                    }
+                }
+                break
+            }
+        }
+    }
+
+    private func drawLineNumber(_ number: Int, y: CGFloat, font: NSFont, color: NSColor) {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .right
+        let attrStr = NSAttributedString(
+            string: "\(number)",
+            attributes: [
+                .font: font,
+                .foregroundColor: color,
+                .paragraphStyle: style
+            ]
+        )
+        attrStr.draw(in: NSRect(x: 0, y: y, width: ruleThickness - 8, height: 16))
+    }
+}

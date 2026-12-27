@@ -833,33 +833,34 @@ struct PortalView: View {
                     .padding(.bottom, 8)
                 }
 
-                // Inset recessed glass editor card (no ugly thick scrollbar)
+                // Zed-style recessed code editor (line numbers + live JSON/YAML syntax highlighting)
                 ZStack(alignment: .topLeading) {
-                    TextEditor(text: Binding(
-                        get: { editor.bindingForContent(noteID: note.id) },
-                        set: { editor.updateContent(noteID: note.id, newContent: $0) }
-                    ))
-                    .font(.system(size: 12.5, design: .monospaced))
-                    .scrollContentBackground(.hidden)
-                    .scrollIndicators(.hidden)
-                    .padding(10)
+                    ZedCodeEditor(
+                        text: Binding(
+                            get: { editor.bindingForContent(noteID: note.id) },
+                            set: { editor.updateContent(noteID: note.id, newContent: $0) }
+                        ),
+                        fontSize: 12.0,
+                        isDark: store.config.theme != .glacier
+                    )
 
                     if note.content.isEmpty {
-                        Text(l10n.t("输入文字或 JSON，或按 Ctrl+V 直接从剪贴板新建草稿…", "Type text / JSON here, or press Ctrl+V to create from clipboard…"))
-                            .font(.system(size: 12))
+                        Text(l10n.t("输入文字 / JSON / YAML，或按 Ctrl+V 直接从剪贴板新建草稿…", "Type text / JSON / YAML here, or press Ctrl+V…"))
+                            .font(.system(size: 11.5))
                             .foregroundStyle(.secondary.opacity(0.6))
-                            .padding(15)
+                            .padding(.leading, 48)
+                            .padding(.top, 11)
                             .allowsHitTesting(false)
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Color.black.opacity(0.22))
+                        .fill(store.config.theme == .glacier ? Color.white.opacity(0.55) : Color.black.opacity(0.24))
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.08), lineWidth: 0.7)
+                        .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.7)
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .padding(.horizontal, 10)

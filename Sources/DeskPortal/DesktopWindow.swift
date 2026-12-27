@@ -1221,13 +1221,16 @@ private struct LargeNoteEditorView: View {
 
             Divider().opacity(0.2)
 
-            TextEditor(text: Binding(
-                get: { editor.bindingForContent(noteID: noteID) },
-                set: { editor.updateContent(noteID: noteID, newContent: $0) }
-            ))
-            .font(.system(size: 13, design: .monospaced))
-            .scrollContentBackground(.hidden)
-            .padding(12)
+            ZedCodeEditor(
+                text: Binding(
+                    get: { editor.bindingForContent(noteID: noteID) },
+                    set: { editor.updateContent(noteID: noteID, newContent: $0) }
+                ),
+                fontSize: 13.0,
+                isDark: true
+            )
+            .padding(.horizontal, 4)
+            .padding(.vertical, 4)
 
             HStack {
                 if let msg = editor.statusMessage {
