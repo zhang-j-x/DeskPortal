@@ -182,9 +182,25 @@ struct FileItem: Identifiable, Hashable {
         return f
     }()
 
+    private static let iconCache: NSCache<NSString, NSImage> = {
+        let c = NSCache<NSString, NSImage>()
+        c.countLimit = 256
+        return c
+    }()
+
     func icon(size: CGFloat = 20) -> NSImage {
+        let key: NSString
+        if isDirectory || isPackage || fileExtension.isEmpty {
+            key = "\(url.path)#\(Int(size))" as NSString
+        } else {
+            key = "ext:\(fileExtension)#\(Int(size))" as NSString
+        }
+        if let cached = Self.iconCache.object(forKey: key) {
+            return cached
+        }
         let img = NSWorkspace.shared.icon(forFile: url.path)
         img.size = NSSize(width: size, height: size)
+        Self.iconCache.setObject(img, forKey: key)
         return img
     }
 }

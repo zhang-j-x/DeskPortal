@@ -1391,6 +1391,7 @@ private struct SideBySideDiffView: View {
     @State private var leftID: UUID?
     @State private var rightID: UUID?
     @State private var onlyShowChanges = false
+    @State private var cachedRows: [SideBySideDiffRow] = []
 
     private var leftNote: ScratchNote? {
         editor.notes.first(where: { $0.id == leftID }) ?? editor.notes.first
@@ -1400,16 +1401,23 @@ private struct SideBySideDiffView: View {
         editor.notes.first(where: { $0.id == rightID }) ?? (editor.notes.count > 1 ? editor.notes[1] : editor.notes.first)
     }
 
-    private var allRows: [SideBySideDiffRow] {
-        TextDiffEngine.computeSideBySide(left: leftNote?.content ?? "", right: rightNote?.content ?? "")
+    private var diffSignature: String {
+        "\(leftNote?.id.uuidString ?? "")|\(leftNote?.updatedAt.timeIntervalSince1970 ?? 0)|\(rightNote?.id.uuidString ?? "")|\(rightNote?.updatedAt.timeIntervalSince1970 ?? 0)"
     }
 
     private var visibleRows: [SideBySideDiffRow] {
-        onlyShowChanges ? allRows.filter { $0.kind != .unchanged } : allRows
+        onlyShowChanges ? cachedRows.filter { $0.kind != .unchanged } : cachedRows
+    }
+
+    private func recomputeDiff() {
+        cachedRows = TextDiffEngine.computeSideBySide(
+            left: leftNote?.content ?? "",
+            right: rightNote?.content ?? ""
+        )
     }
 
     var body: some View {
-        let rows = allRows
+        let rows = cachedRows
         let addedCnt = rows.filter { $0.kind == .added }.count
         let removedCnt = rows.filter { $0.kind == .removed }.count
         let modifiedCnt = rows.filter { $0.kind == .modified }.count
@@ -1563,6 +1571,10 @@ private struct SideBySideDiffView: View {
             if rightID == nil {
                 rightID = initialRightID ?? (editor.notes.count > 1 ? editor.notes[1].id : editor.notes.first?.id)
             }
+            recomputeDiff()
+        }
+        .onChange(of: diffSignature) { _ in
+            recomputeDiff()
         }
         .background(
             Button("") { onClose() }
