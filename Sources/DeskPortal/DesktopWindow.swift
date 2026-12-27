@@ -1597,14 +1597,18 @@ private struct SideBySideDiffView: View {
                 Text(row.kind == .removed || row.kind == .modified ? "-" : " ")
                     .font(.system(size: 11.5, weight: .bold, design: .monospaced))
                     .foregroundStyle(.red.opacity(0.85))
-                Text(row.leftText.isEmpty ? " " : row.leftText)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(inlineHighlightedText(
+                    source: row.leftText,
+                    other: row.rightText,
+                    isLeft: true,
+                    kind: row.kind
+                ))
+                .font(.system(size: 12, design: .monospaced))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 2.5)
+            .padding(.vertical, 3)
             .background(leftBg)
             .frame(maxWidth: .infinity)
 
@@ -1619,17 +1623,78 @@ private struct SideBySideDiffView: View {
                 Text(row.kind == .added || row.kind == .modified ? "+" : " ")
                     .font(.system(size: 11.5, weight: .bold, design: .monospaced))
                     .foregroundStyle(.green.opacity(0.9))
-                Text(row.rightText.isEmpty ? " " : row.rightText)
-                    .font(.system(size: 12, design: .monospaced))
-                    .foregroundStyle(.white.opacity(0.92))
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                Text(inlineHighlightedText(
+                    source: row.rightText,
+                    other: row.leftText,
+                    isLeft: false,
+                    kind: row.kind
+                ))
+                .font(.system(size: 12, design: .monospaced))
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding(.horizontal, 8)
-            .padding(.vertical, 2.5)
+            .padding(.vertical, 3)
             .background(rightBg)
             .frame(maxWidth: .infinity)
         }
+    }
+
+    private func inlineHighlightedText(
+        source: String,
+        other: String,
+        isLeft: Bool,
+        kind: DiffLineKind
+    ) -> AttributedString {
+        guard !source.isEmpty else { return AttributedString(" ") }
+
+        var attr = AttributedString(source)
+        attr.foregroundColor = Color.white.opacity(0.9)
+
+        // Only compute character-level highlight on modified lines of reasonable length
+        guard kind == .modified, source.count <= 800, other.count <= 800 else {
+            return attr
+        }
+
+        let srcChars = Array(source)
+        let otherChars = Array(other)
+        let diff = isLeft
+            ? otherChars.difference(from: srcChars) // removals in srcChars
+            : srcChars.difference(from: otherChars) // insertions in srcChars
+
+        var changedIndices = Set<Int>()
+        for change in diff {
+            switch change {
+            case .remove(let offset, _, _) where isLeft:
+                changedIndices.insert(offset)
+            case .insert(let offset, _, _) where !isLeft:
+                changedIndices.insert(offset)
+            default:
+                break
+            }
+        }
+
+        guard !changedIndices.isEmpty else { return attr }
+
+        let highlightBg = isLeft ? Color.red.opacity(0.58) : Color.green.opacity(0.55)
+        var result = AttributedString()
+        var idx = 0
+        while idx < srcChars.count {
+            let isChanged = changedIndices.contains(idx)
+            var end = idx + 1
+            while end < srcChars.count && changedIndices.contains(end) == isChanged {
+                end += 1
+            }
+            var segment = AttributedString(String(srcChars[idx..<end]))
+            segment.foregroundColor = isChanged ? .white : Color.white.opacity(0.82)
+            if isChanged {
+                segment.backgroundColor = highlightBg
+                segment.font = .system(size: 12, weight: .semibold, design: .monospaced)
+            }
+            result.append(segment)
+            idx = end
+        }
+        return result
     }
 }
 
