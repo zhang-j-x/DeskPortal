@@ -26,13 +26,13 @@
 
 ## Preview
 
-### 1. 3-in-1 Desktop Workspace (Clipboard · Editor · Files)
-![DeskPortal Folder Portal Preview](docs/images/portal-preview-en.png)
+### 1. File Management (Desktop Folder Portal · iCloud-Free · Multi-Tab)
+![DeskPortal File Management Preview](docs/images/portal-preview-en.png)
 
-### 2. Zed-Style Text/JSON Editor · Live Search Highlight · Inline Char-Level Diff
+### 2. Text & JSON Editor (Zed-Style Code Editor · Search Highlight · Char-Level Diff)
 ![DeskPortal Editor & Diff Preview](docs/images/editor-diff-preview-en.png)
 
-### 3. Global Clipboard · Pinned Screenshot Annotation · Text Notes · Offline OCR
+### 3. Global Clipboard (Auto-Capture · Pinned Screenshot Annotation · Text Notes · Offline OCR)
 ![DeskPortal Clipboard & OCR Preview](docs/images/clipboard-ocr-preview-en.png)
 
 ---

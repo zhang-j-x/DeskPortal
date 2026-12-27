@@ -26,13 +26,13 @@
 
 ## 界面预览
 
-### 1. 三合一桌面门户（剪贴板 · 文本编辑 · 文件管理）
-![DeskPortal 桌面文件夹映射预览](docs/images/portal-preview.png)
+### 1. 文件管理（桌面文件夹映射门户 · 隔离 iCloud 同步 · 多分组 Tab）
+![DeskPortal 文件管理预览](docs/images/portal-preview.png)
 
-### 2. Zed 风格文本/JSON 编辑器 · 搜索高亮跳转 · 双草稿字符级 Diff 对比
+### 2. 文本编辑（Zed 风格代码/JSON 编辑器 · 搜索高亮跳转 · 双草稿字符级 Diff）
 ![DeskPortal 文本编辑与 Diff 对比预览](docs/images/editor-diff-preview.png)
 
-### 3. 全局剪贴板 · 贴图标注 · 悬浮便签 · 本地离线 OCR
+### 3. 全局剪贴板（自动收集 · 贴图标注 · 悬浮便签 · 本地离线 OCR）
 ![DeskPortal 剪贴板与贴图 OCR 预览](docs/images/clipboard-ocr-preview.png)
 
 ---
