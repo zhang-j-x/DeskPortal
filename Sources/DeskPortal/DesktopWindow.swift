@@ -197,18 +197,25 @@ final class PortalWindowManager: NSObject, ObservableObject, NSWindowDelegate {
             return event
         }
 
-        // Ctrl+V: always paste into global clipboard tab and reveal it
+        // Ctrl+V: in Editor mode creates a new text note from clipboard; otherwise pastes into Clipboard tab
         if flags == .control && event.charactersIgnoringModifiers?.lowercased() == "v" {
-            store.isShowingClipboard = true
-            ClipboardStore.shared.pasteCurrentClipboard()
+            if store.activeMode == .editor {
+                _ = EditorStore.shared.createNoteFromClipboard()
+            } else {
+                store.activeMode = .clipboard
+                ClipboardStore.shared.pasteCurrentClipboard()
+            }
             return nil
         }
 
-        // Cmd+V: paste into clipboard tab if viewing clipboard, else paste as file into current folder
+        // Cmd+V: paste into active mode
         if flags == .command && event.charactersIgnoringModifiers?.lowercased() == "v" {
-            if store.isShowingClipboard {
+            switch store.activeMode {
+            case .clipboard:
                 ClipboardStore.shared.pasteCurrentClipboard()
-            } else {
+            case .editor:
+                _ = EditorStore.shared.createNoteFromClipboard()
+            case .files:
                 store.pasteFromClipboard()
             }
             return nil
@@ -995,6 +1002,264 @@ final class TextPinWindowController: NSObject, NSWindowDelegate {
         if let pair = panels.first(where: { $0.value === closing }) {
             panels.removeValue(forKey: pair.key)
         }
+    }
+}
+
+// MARK: - Large Floating Text / JSON Editor Window
+
+@MainActor
+final class NoteEditorWindowController: NSObject, NSWindowDelegate {
+    static let shared = NoteEditorWindowController()
+    private var panels: [UUID: NSPanel] = [:]
+    private var cascadeIndex: Int = 0
+
+    func show(noteID: UUID, onRequestSave: @escaping (ScratchNote) -> Void) {
+        if let existing = panels[noteID], existing.isVisible {
+            NSApp.activate(ignoringOtherApps: true)
+            existing.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let w: CGFloat = min(760, screen.width * 0.65)
+        let h: CGFloat = min(560, screen.height * 0.72)
+        let offset = CGFloat((cascadeIndex % 5) * 30)
+        cascadeIndex += 1
+        let rect = NSRect(x: screen.midX - w / 2 + offset, y: screen.midY - h / 2 - offset, width: w, height: h)
+
+        let p = FloatingPinPanel(
+            contentRect: rect,
+            styleMask: [.borderless, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.minSize = NSSize(width: 440, height: 320)
+        p.isMovableByWindowBackground = true
+        p.level = .floating
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        p.appearance = NSAppearance(named: .darkAqua)
+        p.isReleasedWhenClosed = false
+        p.delegate = self
+
+        let view = LargeNoteEditorView(
+            noteID: noteID,
+            onRequestSave: onRequestSave,
+            onClose: { [weak p] in p?.close() }
+        )
+        let hosting = NSHostingView(rootView: view)
+        hosting.wantsLayer = true
+        hosting.layer?.cornerRadius = 14
+        hosting.layer?.masksToBounds = true
+        p.contentView = hosting
+        panels[noteID] = p
+
+        NSApp.activate(ignoringOtherApps: true)
+        p.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        guard let closing = notification.object as? NSPanel else { return }
+        closing.contentView = nil
+        if let pair = panels.first(where: { $0.value === closing }) {
+            panels.removeValue(forKey: pair.key)
+        }
+    }
+}
+
+private struct LargeNoteEditorView: View {
+    let noteID: UUID
+    let onRequestSave: (ScratchNote) -> Void
+    let onClose: () -> Void
+
+    @ObservedObject private var editor = EditorStore.shared
+    @ObservedObject private var l10n = L10n.shared
+    @State private var findText = ""
+    @State private var replaceText = ""
+    @State private var showFindBar = false
+    @State private var caseSensitive = false
+
+    private var currentNote: ScratchNote? {
+        editor.notes.first(where: { $0.id == noteID })
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Top bar
+            HStack(spacing: 8) {
+                Image(systemName: "doc.text.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.purple)
+
+                if let note = currentNote {
+                    TextField(l10n.t("标题", "Title"), text: Binding(
+                        get: { note.title },
+                        set: { editor.updateTitle(noteID: noteID, newTitle: $0) }
+                    ))
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+                }
+
+                Spacer()
+
+                Button {
+                    showFindBar.toggle()
+                } label: {
+                    Label(l10n.t("查找替换", "Find"), systemImage: "magnifyingglass")
+                        .font(.system(size: 11, weight: .medium))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(showFindBar ? Color.accentColor.opacity(0.35) : Color.white.opacity(0.1))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut("f", modifiers: .command)
+
+                Button {
+                    editor.formatJSON(noteID: noteID)
+                } label: {
+                    Text("{ } JSON")
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.purple.opacity(0.28))
+                        .foregroundStyle(Color.purple.opacity(0.95))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .help(l10n.t("格式化 JSON", "Pretty-print JSON"))
+
+                Button {
+                    editor.minifyJSON(noteID: noteID)
+                } label: {
+                    Text(l10n.t("压缩", "Minify"))
+                        .font(.system(size: 11, weight: .medium))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.white.opacity(0.1))
+                        .clipShape(Capsule())
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    editor.copyNoteContent(noteID: noteID)
+                } label: {
+                    Image(systemName: "doc.on.doc")
+                        .font(.system(size: 11.5))
+                        .frame(width: 24, height: 24)
+                        .background(Color.white.opacity(0.1))
+                        .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help(l10n.t("复制全文", "Copy all"))
+
+                if let note = currentNote {
+                    Button {
+                        onRequestSave(note)
+                    } label: {
+                        Label(l10n.t("保存", "Save"), systemImage: "square.and.arrow.down")
+                            .font(.system(size: 11, weight: .medium))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.accentColor)
+                            .foregroundStyle(.white)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    onClose()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .frame(width: 24, height: 24)
+                        .background(Color.white.opacity(0.08))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(Color.white.opacity(0.06))
+
+            if showFindBar {
+                HStack(spacing: 8) {
+                    TextField(l10n.t("查找内容…", "Find…"), text: $findText)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12))
+                    TextField(l10n.t("替换为…", "Replace with…"), text: $replaceText)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 12))
+
+                    let count = editor.matchCount(in: noteID, query: findText, caseSensitive: caseSensitive)
+                    Text(findText.isEmpty ? "" : "\(count)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(count > 0 ? Color.cyan : .secondary)
+                        .frame(minWidth: 24)
+
+                    Button(l10n.t("替换", "Replace")) {
+                        editor.replaceFirst(in: noteID, find: findText, replaceWith: replaceText, caseSensitive: caseSensitive)
+                    }
+                    .controlSize(.small)
+                    .disabled(findText.isEmpty)
+
+                    Button(l10n.t("全部替换", "All")) {
+                        editor.replaceAll(in: noteID, find: findText, replaceWith: replaceText, caseSensitive: caseSensitive)
+                    }
+                    .controlSize(.small)
+                    .disabled(findText.isEmpty)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(Color.black.opacity(0.25))
+            }
+
+            Divider().opacity(0.2)
+
+            TextEditor(text: Binding(
+                get: { editor.bindingForContent(noteID: noteID) },
+                set: { editor.updateContent(noteID: noteID, newContent: $0) }
+            ))
+            .font(.system(size: 13, design: .monospaced))
+            .scrollContentBackground(.hidden)
+            .padding(12)
+
+            HStack {
+                if let msg = editor.statusMessage {
+                    Text(msg)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.purple)
+                } else if let note = currentNote {
+                    let lines = note.content.isEmpty ? 0 : note.content.components(separatedBy: .newlines).count
+                    Text(l10n.t("共 \(note.content.count) 字符 · \(lines) 行 · 实时自动保存", "\(note.content.count) chars · \(lines) lines · Auto-saved"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text("Esc \(l10n.t("关闭", "to close"))")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(Color.white.opacity(0.04))
+        }
+        .background(VisualEffectBlur(material: .hudWindow, blendingMode: .behindWindow))
+        .background(Color(red: 0.07, green: 0.09, blue: 0.15).opacity(0.86))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.purple.opacity(0.45), lineWidth: 1)
+        )
+        .background(
+            Button("") { onClose() }
+                .keyboardShortcut(.cancelAction)
+                .opacity(0)
+        )
     }
 }
 

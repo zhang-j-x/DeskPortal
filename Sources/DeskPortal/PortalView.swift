@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 struct PortalView: View {
     @ObservedObject var store: FolderStore
     @ObservedObject private var clipboard = ClipboardStore.shared
+    @ObservedObject private var editor = EditorStore.shared
     @ObservedObject private var l10n = L10n.shared
     var onClosePortal: () -> Void
 
@@ -22,6 +23,12 @@ struct PortalView: View {
     @State private var savingClipEntry: ClipboardEntry?
     @State private var saveClipFileName = ""
     @State private var saveClipTargetTabID: UUID?
+    @State private var savingNote: ScratchNote?
+    @State private var saveNoteFileName = ""
+    @State private var saveNoteTargetTabID: UUID?
+    @State private var editorFindText = ""
+    @State private var editorReplaceText = ""
+    @State private var showEditorFindBar = false
     @State private var clipboardSearchText = ""
     @State private var dropTargetedTabID: UUID?
     @State private var hoveredItemID: String?
@@ -38,14 +45,19 @@ struct PortalView: View {
 
                 if !store.config.isCollapsed {
                     hairlineDivider
-                    tabBar
+                    topModeSwitcher
                     hairlineDivider
-                    if store.isShowingClipboard {
+                    switch store.activeMode {
+                    case .clipboard:
                         clipboardToolbar
                         hairlineDivider
                         clipboardContentArea
                         clipboardFooterBar
-                    } else {
+                    case .editor:
+                        editorWorkspaceArea
+                    case .files:
+                        tabBar
+                        hairlineDivider
                         searchAndToolbar
                         categoryBar
                         hairlineDivider
@@ -152,6 +164,9 @@ struct PortalView: View {
         .sheet(item: $savingClipEntry) { entry in
             saveClipboardSheet(for: entry)
         }
+        .sheet(item: $savingNote) { note in
+            saveNoteSheet(for: note)
+        }
     }
 
     // MARK: - Glass Background & Theme Styling
@@ -246,11 +261,11 @@ struct PortalView: View {
 
     private var headerBar: some View {
         HStack(spacing: 9) {
-            if !store.isShowingClipboard && store.canGoUp {
+            if store.activeMode == .files && store.canGoUp {
                 HeaderIconButton(
                     systemName: "chevron.left",
                     isActive: false,
-                    helpText: "返回上一级"
+                    helpText: l10n.t("返回上一级", "Go Up")
                 ) {
                     store.goUp()
                 }
@@ -259,40 +274,38 @@ struct PortalView: View {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(
                             LinearGradient(
-                                colors: store.isShowingClipboard
-                                    ? [Color.orange.opacity(0.9), Color.pink.opacity(0.75)]
-                                    : [Color.blue.opacity(0.9), Color.cyan.opacity(0.75)],
+                                colors: headerBadgeColors,
                                 startPoint: .topLeading,
                                 endPoint: .bottomTrailing
                             )
                         )
                         .frame(width: 26, height: 26)
-                        .shadow(color: (store.isShowingClipboard ? Color.orange : Color.blue).opacity(0.3), radius: 4, y: 2)
+                        .shadow(color: headerBadgeShadowColor.opacity(0.3), radius: 4, y: 2)
 
-                    Image(systemName: store.isShowingClipboard ? "doc.on.clipboard.fill" : "folder.fill")
+                    Image(systemName: headerBadgeIcon)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(.white)
                 }
             }
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(store.isShowingClipboard ? l10n.t("全局剪贴板", "Clipboard") : store.currentURL.lastPathComponent)
+                Text(headerTitleText)
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .lineLimit(1)
-                Text(store.isShowingClipboard
-                     ? (clipboard.autoCapture ? l10n.t("自动收集已开启 · ⌥D 随时呼出", "Auto-capture ON · ⌥D to summon") : l10n.t("按 Ctrl+V / ⌘V 手动贴入", "Press Ctrl+V / ⌘V to paste"))
-                     : abbreviatedPath(store.currentURL.path))
+                Text(headerSubtitleText)
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
             .onTapGesture(count: 2) {
-                if !store.isShowingClipboard {
+                if store.activeMode == .files {
                     store.openCurrentInFinder()
+                } else if store.activeMode == .editor, let note = editor.activeNote {
+                    openLargeEditor(for: note)
                 }
             }
-            .help(store.isShowingClipboard ? "全局剪贴板与速记" : "双击在 Finder 中打开：\(store.currentURL.path)")
+            .help(store.activeMode == .files ? "双击在 Finder 中打开：\(store.currentURL.path)" : headerTitleText)
 
             Spacer(minLength: 4)
 
@@ -414,13 +427,111 @@ struct PortalView: View {
         .padding(.vertical, 9)
     }
 
-    // MARK: - Tab Bar
+    // MARK: - Top 3-in-1 Mode Switcher (Clipboard | Editor | Files)
+
+    private var headerBadgeColors: [Color] {
+        switch store.activeMode {
+        case .clipboard: return [Color.orange.opacity(0.9), Color.pink.opacity(0.75)]
+        case .editor: return [Color.purple.opacity(0.9), Color.indigo.opacity(0.8)]
+        case .files: return [Color.blue.opacity(0.9), Color.cyan.opacity(0.75)]
+        }
+    }
+
+    private var headerBadgeShadowColor: Color {
+        switch store.activeMode {
+        case .clipboard: return .orange
+        case .editor: return .purple
+        case .files: return .blue
+        }
+    }
+
+    private var headerBadgeIcon: String {
+        switch store.activeMode {
+        case .clipboard: return "doc.on.clipboard.fill"
+        case .editor: return "doc.text.fill"
+        case .files: return "folder.fill"
+        }
+    }
+
+    private var headerTitleText: String {
+        switch store.activeMode {
+        case .clipboard: return l10n.t("全局剪贴板", "Clipboard")
+        case .editor: return editor.activeNote?.title ?? l10n.t("文本编辑", "Text Editor")
+        case .files: return store.currentURL.lastPathComponent
+        }
+    }
+
+    private var headerSubtitleText: String {
+        switch store.activeMode {
+        case .clipboard:
+            return clipboard.autoCapture
+                ? l10n.t("自动收集已开启 · ⌥D 随时呼出", "Auto-capture ON · ⌥D to summon")
+                : l10n.t("按 Ctrl+V / ⌘V 手动贴入", "Press Ctrl+V / ⌘V to paste")
+        case .editor:
+            return l10n.t("粘贴自动建文本 · 支持查找替换与 JSON 格式化", "Paste to create · Find/Replace & JSON format")
+        case .files:
+            return abbreviatedPath(store.currentURL.path)
+        }
+    }
+
+    private var topModeSwitcher: some View {
+        HStack(spacing: 4) {
+            ForEach(PortalMode.allCases) { mode in
+                let isActive = store.activeMode == mode
+                let accent: Color = (mode == .clipboard ? .orange : (mode == .editor ? .purple : .accentColor))
+                Button {
+                    withAnimation(.easeOut(duration: 0.15)) {
+                        store.activeMode = mode
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: isActive ? "\(mode.iconName).fill" : mode.iconName)
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(isActive ? accent : .secondary)
+                        Text(mode.localizedName)
+                            .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
+                            .foregroundStyle(isActive ? .primary : .secondary)
+                        if mode == .clipboard && !clipboard.entries.isEmpty {
+                            Text("\(clipboard.entries.count)")
+                                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                .padding(.horizontal, 4.5)
+                                .background(isActive ? accent.opacity(0.22) : Color.primary.opacity(0.08))
+                                .foregroundStyle(isActive ? accent : .secondary)
+                                .clipShape(Capsule())
+                        } else if mode == .editor && !editor.notes.isEmpty {
+                            Text("\(editor.notes.count)")
+                                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                                .padding(.horizontal, 4.5)
+                                .background(isActive ? accent.opacity(0.22) : Color.primary.opacity(0.08))
+                                .foregroundStyle(isActive ? accent : .secondary)
+                                .clipShape(Capsule())
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5.5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .fill(isActive ? accent.opacity(0.16) : Color.clear)
+                    )
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                            .strokeBorder(isActive ? accent.opacity(0.42) : Color.clear, lineWidth: 0.8)
+                    )
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Color.primary.opacity(0.03))
+    }
+
+    // MARK: - Folder Sub-Tab Bar (Files Mode)
 
     private var tabBar: some View {
         HStack(spacing: 5) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 5) {
-                    clipboardTabChip
                     ForEach(store.config.tabs) { tab in
                         tabChip(tab)
                     }
@@ -441,55 +552,14 @@ struct PortalView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             }
             .buttonStyle(.plain)
-            .help("在 \(abbreviatedPath(store.workspaceRootURL.path))/ 下新建子目录标签")
+            .help(l10n.t("在 \(abbreviatedPath(store.workspaceRootURL.path))/ 下新建子目录标签", "Create subfolder tab under \(abbreviatedPath(store.workspaceRootURL.path))/"))
         }
         .padding(.horizontal, 10)
-        .background(Color.primary.opacity(0.025))
-    }
-
-    private var clipboardTabChip: some View {
-        let isActive = store.isShowingClipboard
-        return HStack(spacing: 4) {
-            Image(systemName: isActive ? "doc.on.clipboard.fill" : "doc.on.clipboard")
-                .font(.system(size: 10.5))
-                .foregroundStyle(isActive ? Color.orange : .secondary)
-
-            Text(l10n.t("剪贴板", "Clipboard"))
-                .font(.system(size: 11.5, weight: isActive ? .semibold : .medium))
-                .foregroundStyle(isActive ? Color.primary : Color.secondary)
-                .lineLimit(1)
-
-            if !clipboard.entries.isEmpty {
-                Text("\(clipboard.entries.count)")
-                    .font(.system(size: 9.5, weight: .semibold, design: .rounded))
-                    .padding(.horizontal, 4.5)
-                    .padding(.vertical, 0.5)
-                    .background(isActive ? Color.orange.opacity(0.22) : Color.primary.opacity(0.08))
-                    .foregroundStyle(isActive ? Color.orange : .secondary)
-                    .clipShape(Capsule())
-            }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 4.5)
-        .background(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(isActive ? Color.orange.opacity(0.16) : Color.primary.opacity(0.04))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(isActive ? Color.orange.opacity(0.45) : Color.clear, lineWidth: 0.8)
-        )
-        .contentShape(Rectangle())
-        .onTapGesture {
-            withAnimation(.easeOut(duration: 0.15)) {
-                store.isShowingClipboard = true
-            }
-        }
-        .help("全局剪贴板与关键信息速记（按 Ctrl+V 或 ⌘V 快速贴入）")
+        .background(Color.primary.opacity(0.02))
     }
 
     private func tabChip(_ tab: PortalTab) -> some View {
-        let isActive = !store.isShowingClipboard && store.config.activeTabID == tab.id
+        let isActive = store.activeMode == .files && store.config.activeTabID == tab.id
         let isDropTarget = dropTargetedTabID == tab.id
         return HStack(spacing: 5) {
             Image(systemName: isActive ? "folder.fill" : "folder")
@@ -568,6 +638,265 @@ struct PortalView: View {
             }
         }
         .help("\(tab.title)（\(abbreviatedPath(tab.rootPath))）— 可直接将文件拖到此标签")
+    }
+
+    // MARK: - Text / JSON Editor Workspace
+
+    private var editorWorkspaceArea: some View {
+        VStack(spacing: 0) {
+            // Note list strip (click to select, double-click to open large window)
+            HStack(spacing: 5) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 5) {
+                        ForEach(editor.notes) { note in
+                            let isSelected = editor.activeNote?.id == note.id
+                            HStack(spacing: 4) {
+                                Image(systemName: note.isLikelyJSON ? "curlybraces" : "doc.text")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(isSelected ? Color.purple : .secondary)
+                                Text(note.title)
+                                    .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                                    .foregroundStyle(isSelected ? .primary : .secondary)
+                                    .lineLimit(1)
+                                if editor.notes.count > 1 && isSelected {
+                                    Button {
+                                        editor.deleteNote(id: note.id)
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 8, weight: .bold))
+                                            .foregroundStyle(.secondary)
+                                            .frame(width: 14, height: 14)
+                                            .background(Color.primary.opacity(0.1))
+                                            .clipShape(Circle())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(isSelected ? Color.purple.opacity(0.18) : Color.primary.opacity(0.04))
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(isSelected ? Color.purple.opacity(0.45) : Color.clear, lineWidth: 0.7)
+                            )
+                            .contentShape(Rectangle())
+                            .onTapGesture(count: 2) {
+                                editor.activeNoteID = note.id
+                                openLargeEditor(for: note)
+                            }
+                            .onTapGesture(count: 1) {
+                                editor.activeNoteID = note.id
+                            }
+                            .contextMenu {
+                                Button(l10n.t("大窗查看 / 编辑", "Open in Large Window")) {
+                                    openLargeEditor(for: note)
+                                }
+                                Button(l10n.t("保存为文件…", "Save as File…")) {
+                                    beginSaveNote(note)
+                                }
+                                Button(l10n.t("复制全文", "Copy All")) {
+                                    editor.copyNoteContent(noteID: note.id)
+                                }
+                                Divider()
+                                Button(l10n.t("删除草稿", "Delete Note"), role: .destructive) {
+                                    editor.deleteNote(id: note.id)
+                                }
+                            }
+                            .help(l10n.t("单击切换，双击大窗查看/编辑", "Click to select, double-click for large window"))
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+                .scrollIndicators(.hidden)
+
+                ToolSquareButton(systemName: "doc.on.clipboard", tint: .purple, helpText: l10n.t("粘贴剪贴板自动新建文本文件 (Ctrl+V)", "Paste clipboard as new note (Ctrl+V)")) {
+                    _ = editor.createNoteFromClipboard()
+                }
+
+                ToolSquareButton(systemName: "plus", helpText: l10n.t("新建空白文本", "New blank note")) {
+                    _ = editor.createBlankNote()
+                }
+            }
+            .padding(.horizontal, 10)
+            .background(Color.primary.opacity(0.02))
+
+            hairlineDivider
+
+            // Editor action toolbar
+            if let note = editor.activeNote {
+                HStack(spacing: 5) {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.15)) {
+                            showEditorFindBar.toggle()
+                        }
+                    } label: {
+                        Label(l10n.t("查找", "Find"), systemImage: "magnifyingglass")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(showEditorFindBar ? Color.accentColor.opacity(0.25) : Color.primary.opacity(0.07))
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        editor.formatJSON(noteID: note.id)
+                    } label: {
+                        Text("{ } JSON")
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(Color.purple.opacity(0.22))
+                            .foregroundStyle(Color.purple)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help(l10n.t("格式化 JSON", "Format JSON"))
+
+                    Button {
+                        editor.minifyJSON(noteID: note.id)
+                    } label: {
+                        Text(l10n.t("压缩", "Min"))
+                            .font(.system(size: 10.5, weight: .medium))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 4)
+                            .background(Color.primary.opacity(0.07))
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help(l10n.t("压缩 JSON 为单行", "Minify JSON"))
+
+                    Spacer()
+
+                    Button {
+                        openLargeEditor(for: note)
+                    } label: {
+                        Label(l10n.t("大窗", "Pop"), systemImage: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(Color.primary.opacity(0.08))
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help(l10n.t("在独立大窗中查看和编辑", "Open in large floating editor"))
+
+                    Button {
+                        beginSaveNote(note)
+                    } label: {
+                        Label(l10n.t("保存", "Save"), systemImage: "square.and.arrow.down")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4)
+                            .background(Color.accentColor.opacity(0.22))
+                            .foregroundStyle(Color.accentColor)
+                            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help(l10n.t("保存为文件到指定分组目录", "Save as file to folder"))
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+
+                if showEditorFindBar {
+                    VStack(spacing: 5) {
+                        HStack(spacing: 5) {
+                            TextField(l10n.t("查找内容…", "Find…"), text: $editorFindText)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 11.5))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 4)
+                                .background(Color.primary.opacity(0.07))
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                            let matchCnt = editor.matchCount(in: note.id, query: editorFindText)
+                            Text(editorFindText.isEmpty ? "" : "\(matchCnt)")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(matchCnt > 0 ? Color.cyan : .secondary)
+                                .frame(minWidth: 20)
+                        }
+                        HStack(spacing: 5) {
+                            TextField(l10n.t("替换为…", "Replace with…"), text: $editorReplaceText)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 11.5))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 4)
+                                .background(Color.primary.opacity(0.07))
+                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                            Button(l10n.t("替换", "Replace")) {
+                                editor.replaceFirst(in: note.id, find: editorFindText, replaceWith: editorReplaceText)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .disabled(editorFindText.isEmpty)
+
+                            Button(l10n.t("全部", "All")) {
+                                editor.replaceAll(in: note.id, find: editorFindText, replaceWith: editorReplaceText)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.mini)
+                            .disabled(editorFindText.isEmpty)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 7)
+                }
+
+                hairlineDivider
+
+                ZStack(alignment: .topLeading) {
+                    TextEditor(text: Binding(
+                        get: { editor.bindingForContent(noteID: note.id) },
+                        set: { editor.updateContent(noteID: note.id, newContent: $0) }
+                    ))
+                    .font(.system(size: 12, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .padding(8)
+
+                    if note.content.isEmpty {
+                        Text(l10n.t("直接输入文字，或点上方剪贴板图标 / 按 Ctrl+V 粘贴自动生成文本文件…", "Type here, or press Ctrl+V / click paste icon to create a text note…"))
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(.secondary.opacity(0.65))
+                            .padding(13)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                // Editor Footer
+                HStack {
+                    if let msg = editor.statusMessage {
+                        Text(msg)
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundStyle(.purple)
+                            .lineLimit(1)
+                    } else {
+                        let lines = note.content.isEmpty ? 0 : note.content.components(separatedBy: .newlines).count
+                        Text(l10n.t("\(note.content.count) 字 · \(lines) 行 · 双击标签大窗查看", "\(note.content.count) chars · \(lines) lines · Double-click tab to pop out"))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    Spacer()
+                    Button {
+                        editor.copyNoteContent(noteID: note.id)
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(l10n.t("复制全文", "Copy all"))
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Color.primary.opacity(0.035))
+            }
+        }
     }
 
     // MARK: - Clipboard Views
@@ -1331,6 +1660,87 @@ struct PortalView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 7)
         .background(Color.primary.opacity(0.035))
+    }
+
+    private func openLargeEditor(for note: ScratchNote) {
+        NoteEditorWindowController.shared.show(noteID: note.id) { latestNote in
+            beginSaveNote(latestNote)
+        }
+    }
+
+    private func beginSaveNote(_ note: ScratchNote) {
+        saveNoteFileName = note.title
+        saveNoteTargetTabID = store.config.activeTabID
+        savingNote = note
+    }
+
+    private func saveNoteSheet(for note: ScratchNote) -> some View {
+        let extHint = ".\(note.suggestedExtension)"
+        return VStack(alignment: .leading, spacing: 12) {
+            Text(l10n.t("保存文本为文件", "Save Note as File"))
+                .font(.headline)
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(l10n.t("文件名（未写后缀自动补 \(extHint)）", "File name (defaults to \(extHint))"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                TextField(l10n.t("输入文件名", "Enter file name"), text: $saveNoteFileName)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit {
+                        confirmSaveNote(note)
+                    }
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(l10n.t("保存到分组目录", "Save to Workspace Folder"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Picker("Target", selection: Binding(
+                    get: { saveNoteTargetTabID ?? store.config.activeTabID },
+                    set: { saveNoteTargetTabID = $0 }
+                )) {
+                    ForEach(store.config.tabs) { tab in
+                        Text("\(tab.title)（\(abbreviatedPath(tab.rootPath))）").tag(tab.id)
+                    }
+                }
+                .labelsHidden()
+            }
+
+            HStack {
+                Button(l10n.t("另存到其他位置…", "Save Elsewhere…")) {
+                    let name = saveNoteFileName
+                    savingNote = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                        editor.saveNoteWithSystemPanel(note, suggestedName: name)
+                    }
+                }
+                Spacer()
+                Button(l10n.t("取消", "Cancel")) {
+                    savingNote = nil
+                }
+                .keyboardShortcut(.cancelAction)
+                Button(l10n.t("保存", "Save")) {
+                    confirmSaveNote(note)
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(saveNoteFileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding(16)
+        .frame(width: 340)
+    }
+
+    private func confirmSaveNote(_ note: ScratchNote) {
+        let targetID = saveNoteTargetTabID ?? store.config.activeTabID
+        let targetDir: URL
+        if let tab = store.config.tabs.first(where: { $0.id == targetID }) {
+            targetDir = URL(fileURLWithPath: tab.rootPath)
+        } else {
+            targetDir = store.currentURL
+        }
+        editor.saveNote(note, customName: saveNoteFileName, toDirectory: targetDir)
+        store.reloadFiles()
+        savingNote = nil
     }
 
     // MARK: - Image Preview, OCR & Rename Save Helpers

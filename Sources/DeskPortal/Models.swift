@@ -109,6 +109,31 @@ enum WindowPinMode: String, Codable {
     case floating  // 悬浮置顶（需要临时对照拖文件时很方便）
 }
 
+enum PortalMode: String, CaseIterable, Identifiable {
+    case clipboard
+    case editor
+    case files
+
+    var id: String { rawValue }
+
+    @MainActor
+    var localizedName: String {
+        switch self {
+        case .clipboard: return L10n.shared.t("剪贴板", "Clipboard")
+        case .editor: return L10n.shared.t("文本编辑", "Editor")
+        case .files: return L10n.shared.t("文件管理", "Files")
+        }
+    }
+
+    var iconName: String {
+        switch self {
+        case .clipboard: return "doc.on.clipboard"
+        case .editor: return "doc.text"
+        case .files: return "folder"
+        }
+    }
+}
+
 enum PortalTheme: String, CaseIterable, Identifiable, Codable {
     case midnight = "极夜深邃"
     case adaptive = "液态磨砂"

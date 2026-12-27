@@ -26,7 +26,7 @@ final class FolderStore: ObservableObject {
     @Published var globalSearchItems: [FileItem] = []
     @Published var selectedCategory: FileCategory = .all
     @Published var selectedItemIDs: Set<String> = []
-    @Published var isShowingClipboard: Bool = false
+    @Published var activeMode: PortalMode = .files
     @Published var statusMessage: String?
     @Published var isDropTargeted: Bool = false
 
@@ -221,7 +221,7 @@ final class FolderStore: ObservableObject {
     // MARK: - Tab Management
 
     func selectTab(_ tab: PortalTab) {
-        isShowingClipboard = false
+        activeMode = .files
         guard tab.id != config.activeTabID || currentURL.standardizedFileURL.path != URL(fileURLWithPath: tab.rootPath).standardizedFileURL.path else {
             return
         }
@@ -234,7 +234,7 @@ final class FolderStore: ObservableObject {
     }
 
     func createWorkspaceTab(named rawName: String) {
-        isShowingClipboard = false
+        activeMode = .files
         guard let sanitized = validatedChildName(rawName) else {
             showTransientStatus(L10n.shared.t("无效的分组名称", "Invalid tab name"))
             return
