@@ -56,7 +56,15 @@ cat > "${APP_BUNDLE}/Contents/Info.plist" << 'EOF'
 </plist>
 EOF
 
-SIGN_ID="${CODESIGN_IDENTITY:--}"
+if [ -n "${CODESIGN_IDENTITY:-}" ]; then
+    SIGN_ID="${CODESIGN_IDENTITY}"
+elif security find-identity -v -p codesigning 2>/dev/null | grep -Fq '"DeskPortal Local Dev"'; then
+    SIGN_ID="DeskPortal Local Dev"
+else
+    SIGN_ID="-"
+fi
+
+echo "Signing ${APP_NAME}.app with identity: ${SIGN_ID}"
 codesign --force --deep --sign "${SIGN_ID}" "${APP_BUNDLE}"
 
 echo "Built successfully: ${APP_BUNDLE}"
@@ -64,9 +72,11 @@ echo "Built successfully: ${APP_BUNDLE}"
 if [ "${1:-}" = "--install" ]; then
     echo "Installing to /Applications/${APP_NAME}.app..."
     pkill -x "${APP_NAME}" || true
+    sleep 0.4
     rm -rf "/Applications/${APP_NAME}.app"
     cp -R "${APP_BUNDLE}" "/Applications/${APP_NAME}.app"
     touch "/Applications/${APP_NAME}.app"
+    sleep 0.4
     open "/Applications/${APP_NAME}.app"
     echo "Installed and launched /Applications/${APP_NAME}.app"
 fi

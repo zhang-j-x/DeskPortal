@@ -14,8 +14,11 @@ struct DeskPortalMain {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem?
+    private weak var loginMenuItem: NSMenuItem?
+    private weak var optClickMenuItem: NSMenuItem?
+    private weak var autoPinMenuItem: NSMenuItem?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupMainMenuForStandardShortcuts()
@@ -107,14 +110,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let optClickItem = NSMenuItem(title: t("启用 Option + 左键拖拽截屏", "Option + Left-Drag Screenshot"), action: #selector(toggleOptionClickCapture), keyEquivalent: "")
         optClickItem.state = ScreenCaptureManager.shared.isOptionLeftClickEnabled ? .on : .off
         menu.addItem(optClickItem)
+        self.optClickMenuItem = optClickItem
 
         let autoPinItem = NSMenuItem(title: t("截屏后自动贴图到屏幕", "Auto-Pin After Screenshot"), action: #selector(toggleAutoPinCapture), keyEquivalent: "")
         autoPinItem.state = ScreenCaptureManager.shared.autoPinAfterCapture ? .on : .off
         menu.addItem(autoPinItem)
+        self.autoPinMenuItem = autoPinItem
 
         let loginItem = NSMenuItem(title: t("开机自动启动", "Launch at Login"), action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         loginItem.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
         menu.addItem(loginItem)
+        self.loginMenuItem = loginItem
 
         // Language submenu
         let langParent = NSMenuItem(title: t("语言 / Language", "Language / 语言"), action: nil, keyEquivalent: "")
@@ -131,7 +137,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: t("退出 DeskPortal", "Quit DeskPortal"), action: #selector(quitApp), keyEquivalent: "q"))
 
+        menu.delegate = self
         statusItem?.menu = menu
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        optClickMenuItem?.state = ScreenCaptureManager.shared.isOptionLeftClickEnabled ? .on : .off
+        autoPinMenuItem?.state = ScreenCaptureManager.shared.autoPinAfterCapture ? .on : .off
+        loginMenuItem?.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
     }
 
     @objc private func selectLanguage(_ sender: NSMenuItem) {
@@ -185,10 +198,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func toggleLaunchAtLogin() {
         do {
-            if SMAppService.mainApp.status == .enabled {
+            switch SMAppService.mainApp.status {
+            case .enabled:
                 try SMAppService.mainApp.unregister()
-            } else {
+            case .requiresApproval:
+                SMAppService.openSystemSettingsLoginItems()
+            default:
                 try SMAppService.mainApp.register()
+                if SMAppService.mainApp.status == .requiresApproval {
+                    SMAppService.openSystemSettingsLoginItems()
+                }
             }
             rebuildMenu()
         } catch {

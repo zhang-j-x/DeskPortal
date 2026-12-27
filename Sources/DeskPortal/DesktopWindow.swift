@@ -428,6 +428,8 @@ enum AnnotationTool: String, CaseIterable, Identifiable {
     case rect = "红框"
     case arrow = "箭头"
     case mosaic = "打码"
+    case step = "序号"
+    case text = "文字"
 
     var id: String { rawValue }
 
@@ -437,6 +439,21 @@ enum AnnotationTool: String, CaseIterable, Identifiable {
         case .rect: return "rectangle"
         case .arrow: return "arrow.up.right"
         case .mosaic: return "checkerboard.rectangle"
+        case .step: return "1.circle.fill"
+        case .text: return "character.textbox"
+        }
+    }
+
+    @MainActor
+    var localizedLabel: String {
+        let t = L10n.shared.t
+        switch self {
+        case .none: return t("浏览 / 拖动窗口", "Browse / Drag Window")
+        case .rect: return t("标注：红框", "Annotate: Rectangle")
+        case .arrow: return t("标注：箭头", "Annotate: Arrow")
+        case .mosaic: return t("标注：打码", "Annotate: Mosaic")
+        case .step: return t("标注：步骤序号 ①②③", "Annotate: Step Badge ①②③")
+        case .text: return t("标注：文字批注", "Annotate: Text Label")
         }
     }
 }
@@ -447,6 +464,8 @@ struct ImageAnnotation: Identifiable {
     /// Normalized coordinates (0...1) relative to image rect so resizing/exporting stays pixel-accurate
     var start: CGPoint
     var end: CGPoint
+    var text: String = ""
+    var stepNumber: Int = 0
 }
 
 final class FloatingPinPanel: NSPanel {
@@ -481,6 +500,53 @@ final class FloatingPinPanel: NSPanel {
 final class ZoomableImagePanel: NSPanel {
     override var canBecomeKey: Bool { true }
     var aspectRatioSize: NSSize = NSSize(width: 400, height: 300)
+    var onUndoAction: (() -> Void)?
+    var onRedoAction: (() -> Void)?
+    var onCopyImageAction: (() -> Void)?
+    var onEscapeAction: (() -> Bool)?
+
+    private var isEditingText: Bool {
+        firstResponder is NSTextView
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.keyCode == 53 { // Esc
+            if onEscapeAction?() == true { return true }
+            close()
+            return true
+        }
+        if let key = event.charactersIgnoringModifiers?.lowercased() {
+            if isEditingText {
+                if flags == .command {
+                    switch key {
+                    case "v": if NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: self) { return true }
+                    case "c": if NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self) { return true }
+                    case "x": if NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: self) { return true }
+                    case "a": if NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: self) { return true }
+                    case "z": if NSApp.sendAction(Selector(("undo:")), to: nil, from: self) { return true }
+                    default: break
+                    }
+                } else if flags == [.command, .shift] && key == "z" {
+                    if NSApp.sendAction(Selector(("redo:")), to: nil, from: self) { return true }
+                }
+            } else {
+                if flags == .command && key == "z" {
+                    onUndoAction?()
+                    return true
+                }
+                if flags == [.command, .shift] && key == "z" {
+                    onRedoAction?()
+                    return true
+                }
+                if flags == .command && key == "c" {
+                    onCopyImageAction?()
+                    return true
+                }
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 
     override func scrollWheel(with event: NSEvent) {
         let delta = event.scrollingDeltaY
@@ -570,6 +636,12 @@ final class ImagePreviewWindowController: NSObject, NSWindowDelegate {
             onToggleGhostOpacity: { [weak p] isGhost in
                 p?.alphaValue = isGhost ? 0.55 : 1.0
             },
+            onBindShortcuts: { [weak p] undo, redo, copyImg, escape in
+                p?.onUndoAction = undo
+                p?.onRedoAction = redo
+                p?.onCopyImageAction = copyImg
+                p?.onEscapeAction = escape
+            },
             onClose: { [weak p] in
                 p?.close()
             }
@@ -629,14 +701,24 @@ private struct ImagePreviewContentView: View {
     let onRequestQuickSaveOriginal: (() -> Void)?
     let onToggleMovable: (Bool) -> Void
     let onToggleGhostOpacity: (Bool) -> Void
+    let onBindShortcuts: (@escaping () -> Void, @escaping () -> Void, @escaping () -> Void, @escaping () -> Bool) -> Void
     let onClose: () -> Void
 
     @State private var isHovered: Bool = false
     @State private var isGhostOpacity: Bool = false
     @State private var activeTool: AnnotationTool = .none
     @State private var annotations: [ImageAnnotation] = []
+    @State private var redoStack: [ImageAnnotation] = []
     @State private var draftAnnotation: ImageAnnotation?
+    @State private var pendingTextNormPoint: CGPoint?
+    @State private var pendingTextInput: String = ""
+    @FocusState private var isTextInputFocused: Bool
     @State private var toastText: String?
+
+    private var nextStepNumber: Int {
+        let maxStep = annotations.compactMap { $0.tool == .step ? $0.stepNumber : nil }.max() ?? 0
+        return maxStep + 1
+    }
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -658,28 +740,110 @@ private struct ImagePreviewContentView: View {
                         }
                     }
                     .allowsHitTesting(false)
+
+                    // Inline floating text annotation input
+                    if let normPt = pendingTextNormPoint, fitted.width > 1, fitted.height > 1 {
+                        let px = fitted.minX + normPt.x * fitted.width
+                        let py = fitted.minY + normPt.y * fitted.height
+                        let clampedX = min(max(px, 110), max(110, geo.size.width - 110))
+                        let clampedY = min(max(py, 52), max(52, geo.size.height - 28))
+
+                        HStack(spacing: 5) {
+                            TextField(L10n.shared.t("输入批注，回车确认…", "Type note, press Enter…"), text: $pendingTextInput)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 12.5, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .frame(minWidth: 130, maxWidth: 240)
+                                .focused($isTextInputFocused)
+                                .onSubmit {
+                                    commitPendingText()
+                                }
+
+                            Button {
+                                commitPendingText()
+                            } label: {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.white)
+                            }
+                            .buttonStyle(.plain)
+
+                            Button {
+                                cancelPendingText()
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.white.opacity(0.75))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Color(red: 0.90, green: 0.20, blue: 0.20, opacity: 0.95))
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(Color.white.opacity(0.85), lineWidth: 1.2)
+                        )
+                        .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
+                        .position(x: clampedX, y: clampedY)
+                        .onAppear {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+                                isTextInputFocused = true
+                            }
+                        }
+                    }
                 }
                 .contentShape(Rectangle())
                 .gesture(
-                    DragGesture(minimumDistance: 2)
+                    DragGesture(minimumDistance: 0)
                         .onChanged { value in
                             guard activeTool != .none, fitted.width > 1, fitted.height > 1 else { return }
-                            let s = normalize(value.startLocation, in: fitted)
-                            let e = normalize(value.location, in: fitted)
-                            draftAnnotation = ImageAnnotation(tool: activeTool, start: s, end: e)
+                            switch activeTool {
+                            case .rect, .arrow, .mosaic:
+                                let dx = value.location.x - value.startLocation.x
+                                let dy = value.location.y - value.startLocation.y
+                                guard hypot(dx, dy) >= 2 else { return }
+                                let s = normalize(value.startLocation, in: fitted)
+                                let e = normalize(value.location, in: fitted)
+                                draftAnnotation = ImageAnnotation(tool: activeTool, start: s, end: e)
+                            case .step, .text, .none:
+                                break
+                            }
                         }
-                        .onEnded { _ in
-                            if let draft = draftAnnotation {
-                                annotations.append(draft)
-                                draftAnnotation = nil
+                        .onEnded { value in
+                            guard activeTool != .none, fitted.width > 1, fitted.height > 1 else { return }
+                            switch activeTool {
+                            case .rect, .arrow, .mosaic:
+                                if let draft = draftAnnotation {
+                                    appendAnnotation(draft)
+                                    draftAnnotation = nil
+                                }
+                            case .step:
+                                guard fitted.contains(value.location) else { return }
+                                let pt = normalize(value.location, in: fitted)
+                                let ann = ImageAnnotation(tool: .step, start: pt, end: pt, stepNumber: nextStepNumber)
+                                appendAnnotation(ann)
+                            case .text:
+                                guard fitted.contains(value.location) else { return }
+                                if !pendingTextInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    commitPendingText()
+                                }
+                                pendingTextNormPoint = normalize(value.location, in: fitted)
+                                pendingTextInput = ""
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
+                                    isTextInputFocused = true
+                                }
+                            case .none:
+                                break
                             }
                         }
                 )
             }
 
             // Floating hover toolbar (auto-hides when mouse leaves for borderless Snipaste look)
-            if isHovered || activeTool != .none {
-                HStack(spacing: 6) {
+            if isHovered || activeTool != .none || pendingTextNormPoint != nil {
+                HStack(spacing: 5) {
                     Button {
                         onClose()
                     } label: {
@@ -688,7 +852,7 @@ private struct ImagePreviewContentView: View {
                             .foregroundStyle(.white.opacity(0.85))
                     }
                     .buttonStyle(.plain)
-                    .help("关闭贴图 (Esc)")
+                    .help(L10n.shared.t("关闭贴图 (Esc)", "Close Pin (Esc)"))
 
                     Text("\(Int(image.size.width))×\(Int(image.size.height))")
                         .font(.system(size: 10, design: .monospaced))
@@ -699,6 +863,9 @@ private struct ImagePreviewContentView: View {
                     // Annotation tools
                     ForEach(AnnotationTool.allCases) { tool in
                         Button {
+                            if pendingTextNormPoint != nil && tool != .text {
+                                commitPendingText()
+                            }
                             activeTool = (activeTool == tool && tool != .none) ? .none : tool
                             onToggleMovable(activeTool == .none)
                         } label: {
@@ -710,44 +877,60 @@ private struct ImagePreviewContentView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .help(tool == .none ? "浏览 / 拖动窗口" : "标注：\(tool.rawValue)")
+                        .help(tool.localizedLabel)
                     }
 
-                    if !annotations.isEmpty {
+                    if !annotations.isEmpty || !redoStack.isEmpty {
                         Button {
-                            _ = annotations.popLast()
+                            performUndo()
                         } label: {
                             Image(systemName: "arrow.uturn.backward")
                                 .font(.system(size: 11))
-                                .foregroundStyle(.white.opacity(0.85))
+                                .foregroundStyle(annotations.isEmpty ? .white.opacity(0.32) : .white.opacity(0.9))
                                 .frame(width: 24, height: 22)
                                 .background(Color.white.opacity(0.08))
                                 .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                         }
                         .buttonStyle(.plain)
-                        .help("撤销上一笔标注")
+                        .disabled(annotations.isEmpty)
+                        .help(L10n.shared.t("撤销标注 (⌘Z)", "Undo Annotation (⌘Z)"))
+
+                        if !redoStack.isEmpty {
+                            Button {
+                                performRedo()
+                            } label: {
+                                Image(systemName: "arrow.uturn.forward")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.white.opacity(0.9))
+                                    .frame(width: 24, height: 22)
+                                    .background(Color.white.opacity(0.08))
+                                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .help(L10n.shared.t("重做标注 (⇧⌘Z)", "Redo Annotation (⇧⌘Z)"))
+                        }
                     }
 
                     Spacer(minLength: 4)
 
                     Button {
-                        showToast("正在识别文字…")
+                        showToast(L10n.shared.t("正在识别文字…", "Recognizing text…"))
                         OCRService.recognizeText(from: image) { result in
                             Task { @MainActor in
                                 switch result {
                                 case .success(let text):
                                     let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                                     if trimmed.isEmpty {
-                                        showToast("未识别到文字")
+                                        showToast(L10n.shared.t("未识别到文字", "No text detected"))
                                     } else {
                                         let pb = NSPasteboard.general
                                         pb.clearContents()
                                         pb.setString(trimmed, forType: .string)
                                         ClipboardStore.shared.addText(trimmed, silentIfDuplicate: true)
-                                        showToast("已识别并复制 \(trimmed.count) 字")
+                                        showToast(L10n.shared.t("已识别并复制 \(trimmed.count) 字", "Copied \(trimmed.count) chars"))
                                     }
                                 case .failure:
-                                    showToast("识别失败")
+                                    showToast(L10n.shared.t("识别失败", "OCR failed"))
                                 }
                             }
                         }
@@ -760,7 +943,7 @@ private struct ImagePreviewContentView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .help("识别图片中的文字 (OCR 并复制)")
+                    .help(L10n.shared.t("识别图片中的文字 (OCR 并复制)", "Extract Text (Offline OCR)"))
 
                     Button {
                         isGhostOpacity.toggle()
@@ -774,12 +957,10 @@ private struct ImagePreviewContentView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .help("半透明叠图对比")
+                    .help(L10n.shared.t("半透明叠图对比", "Ghost Opacity Overlay"))
 
                     Button {
-                        let rendered = renderFinalImage()
-                        onCopyRendered(rendered)
-                        showToast(annotations.isEmpty ? "已复制原图" : "已复制带标注图片")
+                        copyRenderedNow()
                     } label: {
                         Image(systemName: "doc.on.doc")
                             .font(.system(size: 11))
@@ -789,9 +970,10 @@ private struct ImagePreviewContentView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .help("复制图片（含标注）")
+                    .help(L10n.shared.t("复制图片（含标注 ⌘C）", "Copy Image with Annotations (⌘C)"))
 
                     Button {
+                        if pendingTextNormPoint != nil { commitPendingText() }
                         if annotations.isEmpty, let quickSave = onRequestQuickSaveOriginal {
                             quickSave()
                         } else {
@@ -806,7 +988,7 @@ private struct ImagePreviewContentView: View {
                             .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                     }
                     .buttonStyle(.plain)
-                    .help("重命名保存（含标注）")
+                    .help(L10n.shared.t("重命名保存（含标注）", "Save Image with Annotations"))
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 6)
@@ -842,10 +1024,69 @@ private struct ImagePreviewContentView: View {
                 isHovered = hovering
             }
         }
-        .background(
-            Button("") { onClose() }
-                .keyboardShortcut(.cancelAction)
-                .opacity(0)
+        .onAppear {
+            onBindShortcuts(
+                { performUndo() },
+                { performRedo() },
+                { copyRenderedNow() },
+                {
+                    if pendingTextNormPoint != nil {
+                        cancelPendingText()
+                        return true
+                    }
+                    return false
+                }
+            )
+        }
+    }
+
+    private func appendAnnotation(_ ann: ImageAnnotation) {
+        annotations.append(ann)
+        redoStack.removeAll()
+    }
+
+    private func performUndo() {
+        if pendingTextNormPoint != nil {
+            cancelPendingText()
+            return
+        }
+        guard let last = annotations.popLast() else { return }
+        redoStack.append(last)
+        showToast(L10n.shared.t("已撤销", "Undone"))
+    }
+
+    private func performRedo() {
+        guard let restored = redoStack.popLast() else { return }
+        annotations.append(restored)
+        showToast(L10n.shared.t("已重做", "Redone"))
+    }
+
+    private func commitPendingText() {
+        defer {
+            pendingTextNormPoint = nil
+            pendingTextInput = ""
+            isTextInputFocused = false
+        }
+        guard let pt = pendingTextNormPoint else { return }
+        let trimmed = pendingTextInput.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        appendAnnotation(ImageAnnotation(tool: .text, start: pt, end: pt, text: trimmed))
+    }
+
+    private func cancelPendingText() {
+        pendingTextNormPoint = nil
+        pendingTextInput = ""
+        isTextInputFocused = false
+    }
+
+    private func copyRenderedNow() {
+        if pendingTextNormPoint != nil { commitPendingText() }
+        let rendered = renderFinalImage()
+        onCopyRendered(rendered)
+        showToast(
+            annotations.isEmpty
+                ? L10n.shared.t("已复制原图", "Copied original image")
+                : L10n.shared.t("已复制带标注图片", "Copied annotated image")
         )
     }
 
@@ -914,6 +1155,35 @@ private struct ImagePreviewContentView: View {
             head.move(to: p2)
             head.addLine(to: CGPoint(x: p2.x + cos(a2) * headLen, y: p2.y + sin(a2) * headLen))
             ctx.stroke(head, with: .color(.red), style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
+        case .step:
+            let radius: CGFloat = 12
+            let circleRect = CGRect(x: p1.x - radius, y: p1.y - radius, width: radius * 2, height: radius * 2)
+            let circlePath = Path(ellipseIn: circleRect)
+            ctx.fill(circlePath, with: .color(Color(red: 0.93, green: 0.22, blue: 0.22)))
+            ctx.stroke(circlePath, with: .color(.white), lineWidth: 1.8)
+            let numText = Text("\(ann.stepNumber)")
+                .font(.system(size: ann.stepNumber >= 10 ? 11 : 12.5, weight: .bold))
+                .foregroundColor(.white)
+            ctx.draw(numText, at: p1, anchor: .center)
+        case .text:
+            guard !ann.text.isEmpty else { return }
+            let resolved = ctx.resolve(
+                Text(ann.text)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white)
+            )
+            let textSize = resolved.measure(in: CGSize(width: max(rect.width * 0.75, 160), height: 200))
+            let padX: CGFloat = 8
+            let padY: CGFloat = 4
+            let pillW = textSize.width + padX * 2
+            let pillH = textSize.height + padY * 2
+            let pillX = min(max(p1.x - pillW / 2, rect.minX + 4), max(rect.minX + 4, rect.maxX - pillW - 4))
+            let pillY = min(max(p1.y - pillH / 2, rect.minY + 4), max(rect.minY + 4, rect.maxY - pillH - 4))
+            let pillRect = CGRect(x: pillX, y: pillY, width: pillW, height: pillH)
+            let pillPath = Path(roundedRect: pillRect, cornerRadius: 6)
+            ctx.fill(pillPath, with: .color(Color(red: 0.90, green: 0.20, blue: 0.20, opacity: 0.93)))
+            ctx.stroke(pillPath, with: .color(.white.opacity(0.85)), lineWidth: 1.1)
+            ctx.draw(resolved, in: pillRect.insetBy(dx: padX, dy: padY))
         }
     }
 
@@ -974,6 +1244,60 @@ private struct ImagePreviewContentView: View {
                     line.move(to: p2)
                     line.line(to: NSPoint(x: p2.x + cos(a2) * headLen, y: p2.y + sin(a2) * headLen))
                     line.stroke()
+                case .step:
+                    let radius = max(14.0, min(size.width, size.height) * 0.022)
+                    let circleRect = NSRect(x: p1.x - radius, y: p1.y - radius, width: radius * 2, height: radius * 2)
+                    let circle = NSBezierPath(ovalIn: circleRect)
+                    NSColor(calibratedRed: 0.93, green: 0.22, blue: 0.22, alpha: 1.0).setFill()
+                    circle.fill()
+                    NSColor.white.setStroke()
+                    circle.lineWidth = max(1.8, radius * 0.14)
+                    circle.stroke()
+
+                    let fontSize = ann.stepNumber >= 10 ? radius * 0.92 : radius * 1.08
+                    let paragraph = NSMutableParagraphStyle()
+                    paragraph.alignment = .center
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .font: NSFont.systemFont(ofSize: fontSize, weight: .bold),
+                        .foregroundColor: NSColor.white,
+                        .paragraphStyle: paragraph
+                    ]
+                    let attrStr = NSAttributedString(string: "\(ann.stepNumber)", attributes: attrs)
+                    let textBounds = attrStr.boundingRect(with: circleRect.size, options: [.usesLineFragmentOrigin])
+                    let drawRect = NSRect(
+                        x: circleRect.minX,
+                        y: circleRect.midY - textBounds.height / 2,
+                        width: circleRect.width,
+                        height: textBounds.height
+                    )
+                    attrStr.draw(in: drawRect)
+                case .text:
+                    guard !ann.text.isEmpty else { continue }
+                    let fontSize = max(15.0, min(size.width, size.height) * 0.024)
+                    let attrs: [NSAttributedString.Key: Any] = [
+                        .font: NSFont.systemFont(ofSize: fontSize, weight: .semibold),
+                        .foregroundColor: NSColor.white
+                    ]
+                    let attrStr = NSAttributedString(string: ann.text, attributes: attrs)
+                    let maxTextW = max(size.width * 0.72, 180)
+                    let measured = attrStr.boundingRect(
+                        with: NSSize(width: maxTextW, height: size.height * 0.5),
+                        options: [.usesLineFragmentOrigin, .usesFontLeading]
+                    )
+                    let padX = fontSize * 0.6
+                    let padY = fontSize * 0.32
+                    let pillW = ceil(measured.width) + padX * 2
+                    let pillH = ceil(measured.height) + padY * 2
+                    let pillX = min(max(p1.x - pillW / 2, 6), max(6, size.width - pillW - 6))
+                    let pillY = min(max(p1.y - pillH / 2, 6), max(6, size.height - pillH - 6))
+                    let pillRect = NSRect(x: pillX, y: pillY, width: pillW, height: pillH)
+                    let pill = NSBezierPath(roundedRect: pillRect, xRadius: 7, yRadius: 7)
+                    NSColor(calibratedRed: 0.90, green: 0.20, blue: 0.20, alpha: 0.94).setFill()
+                    pill.fill()
+                    NSColor.white.withAlphaComponent(0.88).setStroke()
+                    pill.lineWidth = max(1.2, strokeW * 0.45)
+                    pill.stroke()
+                    attrStr.draw(in: pillRect.insetBy(dx: padX, dy: padY))
                 }
             }
             return true
