@@ -304,11 +304,30 @@ struct PortalView: View {
                 Text(headerTitleText)
                     .font(.system(size: 13, weight: .semibold, design: .rounded))
                     .lineLimit(1)
-                Text(headerSubtitleText)
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                if store.activeMode == .files {
+                    Button {
+                        store.copyPath(store.currentURL)
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(headerSubtitleText)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Image(systemName: "doc.on.doc")
+                                .font(.system(size: 8.5))
+                                .foregroundStyle(.secondary.opacity(0.8))
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .help(l10n.t("单击复制当前目录路径：\(store.currentURL.path)", "Click to copy current path: \(store.currentURL.path)"))
+                } else {
+                    Text(headerSubtitleText)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
             }
             .onTapGesture(count: 2) {
                 if store.activeMode == .files {
@@ -317,7 +336,7 @@ struct PortalView: View {
                     openLargeEditor(for: note)
                 }
             }
-            .help(store.activeMode == .files ? "双击在 Finder 中打开：\(store.currentURL.path)" : headerTitleText)
+            .help(store.activeMode == .files ? l10n.t("单击路径复制 · 双击标题在 Finder 打开", "Click path to copy · Double-click title to open in Finder") : headerTitleText)
 
             Spacer(minLength: 4)
 
@@ -361,6 +380,9 @@ struct PortalView: View {
                     }
                     Button(l10n.t("在 Finder 中打开当前目录", "Open Current Folder in Finder")) {
                         store.openCurrentInFinder()
+                    }
+                    Button(l10n.t("复制当前目录路径", "Copy Current Folder Path")) {
+                        store.copyPath(store.currentURL)
                     }
                     Button(l10n.t("新建文件夹…", "New Folder…")) {
                         newFolderName = ""
@@ -634,7 +656,10 @@ struct PortalView: View {
                     renamingTab = tab
                 }
             }
-            Button("在 Finder 中打开") {
+            Button(l10n.t("复制目录路径", "Copy Folder Path")) {
+                store.copyPath(URL(fileURLWithPath: tab.rootPath))
+            }
+            Button(l10n.t("在 Finder 中打开", "Open in Finder")) {
                 NSWorkspace.shared.open(URL(fileURLWithPath: tab.rootPath))
             }
             if !tab.isDefault && store.config.tabs.count > 1 {
@@ -1519,6 +1544,16 @@ struct PortalView: View {
             if isHovered {
                 HStack(spacing: 6) {
                     Button {
+                        store.copyPath(item.url)
+                    } label: {
+                        Image(systemName: "doc.on.doc")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help(l10n.t("复制路径", "Copy Path"))
+
+                    Button {
                         store.quickLook(url: item.url)
                     } label: {
                         Image(systemName: "eye")
@@ -1526,7 +1561,7 @@ struct PortalView: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help("快速预览 (Space)")
+                    .help(l10n.t("快速预览 (Space)", "Quick Look (Space)"))
 
                     Button {
                         store.revealInFinder(item.url)
@@ -1536,7 +1571,7 @@ struct PortalView: View {
                             .foregroundStyle(.secondary)
                     }
                     .buttonStyle(.plain)
-                    .help("在 Finder 中显示")
+                    .help(l10n.t("在 Finder 中显示", "Reveal in Finder"))
                 }
                 .padding(.trailing, 2)
             } else {
@@ -1682,10 +1717,10 @@ struct PortalView: View {
             renameText = item.name
             renamingItem = item
         }
-        Button("拷贝文件") {
+        Button(l10n.t("拷贝文件", "Copy File")) {
             store.copyFileToPasteboard(item.url)
         }
-        Button("拷贝路径") {
+        Button(l10n.t("复制路径", "Copy Path")) {
             store.copyPath(item.url)
         }
         Divider()
@@ -1714,7 +1749,17 @@ struct PortalView: View {
             }
             Spacer()
             if !store.selectedItemIDs.isEmpty {
-                Button("预览") {
+                Button(l10n.t("复制路径", "Copy Path")) {
+                    if let firstID = store.selectedItemIDs.first,
+                       let item = store.displayedItems.first(where: { $0.id == firstID }) {
+                        store.copyPath(item.url)
+                    }
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+
+                Button(l10n.t("预览", "Preview")) {
                     store.quickLookSelected()
                 }
                 .buttonStyle(.plain)
