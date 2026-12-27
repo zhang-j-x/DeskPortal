@@ -142,7 +142,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func menuWillOpen(_ menu: NSMenu) {
-        optClickMenuItem?.state = ScreenCaptureManager.shared.isOptionLeftClickEnabled ? .on : .off
+        let t = L10n.shared.t
+        let optEnabled = ScreenCaptureManager.shared.isOptionLeftClickEnabled
+        if optEnabled && !ScreenCaptureManager.shared.isActiveInterceptionEnabled {
+            ScreenCaptureManager.shared.updateMouseMonitor()
+        }
+        optClickMenuItem?.state = optEnabled ? .on : .off
+        if optEnabled && !ScreenCaptureManager.shared.isActiveInterceptionEnabled {
+            optClickMenuItem?.title = t("启用 Option + 左键拖拽截屏（需重新授权辅助功能防误选）", "Option + Left-Drag Screenshot (Re-grant Accessibility)")
+        } else {
+            optClickMenuItem?.title = t("启用 Option + 左键拖拽截屏", "Option + Left-Drag Screenshot")
+        }
         autoPinMenuItem?.state = ScreenCaptureManager.shared.autoPinAfterCapture ? .on : .off
         loginMenuItem?.state = (SMAppService.mainApp.status == .enabled) ? .on : .off
     }

@@ -751,9 +751,9 @@ private struct ImagePreviewContentView: View {
                         HStack(spacing: 5) {
                             TextField(L10n.shared.t("输入批注，回车确认…", "Type note, press Enter…"), text: $pendingTextInput)
                                 .textFieldStyle(.plain)
-                                .font(.system(size: 12.5, weight: .semibold))
-                                .foregroundStyle(.white)
-                                .frame(minWidth: 130, maxWidth: 240)
+                                .font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(Color(red: 0.94, green: 0.16, blue: 0.16))
+                                .frame(minWidth: 130, maxWidth: 260)
                                 .focused($isTextInputFocused)
                                 .onSubmit {
                                     commitPendingText()
@@ -764,7 +764,7 @@ private struct ImagePreviewContentView: View {
                             } label: {
                                 Image(systemName: "checkmark.circle.fill")
                                     .font(.system(size: 13))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(Color(red: 0.94, green: 0.16, blue: 0.16))
                             }
                             .buttonStyle(.plain)
 
@@ -773,19 +773,17 @@ private struct ImagePreviewContentView: View {
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                                     .font(.system(size: 13))
-                                    .foregroundStyle(.white.opacity(0.75))
+                                    .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.plain)
                         }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(Color(red: 0.90, green: 0.20, blue: 0.20, opacity: 0.95))
-                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(Color.clear)
                         .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(Color.white.opacity(0.85), lineWidth: 1.2)
+                            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                .stroke(Color(red: 0.94, green: 0.16, blue: 0.16).opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                         )
-                        .shadow(color: .black.opacity(0.45), radius: 8, y: 3)
                         .position(x: clampedX, y: clampedY)
                         .onAppear {
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) {
@@ -1169,21 +1167,17 @@ private struct ImagePreviewContentView: View {
             guard !ann.text.isEmpty else { return }
             let resolved = ctx.resolve(
                 Text(ann.text)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(.white)
+                    .font(.system(size: 14, weight: .bold))
+                    .foregroundColor(Color(red: 0.94, green: 0.16, blue: 0.16))
             )
-            let textSize = resolved.measure(in: CGSize(width: max(rect.width * 0.75, 160), height: 200))
-            let padX: CGFloat = 8
-            let padY: CGFloat = 4
-            let pillW = textSize.width + padX * 2
-            let pillH = textSize.height + padY * 2
-            let pillX = min(max(p1.x - pillW / 2, rect.minX + 4), max(rect.minX + 4, rect.maxX - pillW - 4))
-            let pillY = min(max(p1.y - pillH / 2, rect.minY + 4), max(rect.minY + 4, rect.maxY - pillH - 4))
-            let pillRect = CGRect(x: pillX, y: pillY, width: pillW, height: pillH)
-            let pillPath = Path(roundedRect: pillRect, cornerRadius: 6)
-            ctx.fill(pillPath, with: .color(Color(red: 0.90, green: 0.20, blue: 0.20, opacity: 0.93)))
-            ctx.stroke(pillPath, with: .color(.white.opacity(0.85)), lineWidth: 1.1)
-            ctx.draw(resolved, in: pillRect.insetBy(dx: padX, dy: padY))
+            let textSize = resolved.measure(in: CGSize(width: max(rect.width * 0.78, 160), height: 220))
+            let drawX = min(max(p1.x - textSize.width / 2, rect.minX + 4), max(rect.minX + 4, rect.maxX - textSize.width - 4))
+            let drawY = min(max(p1.y - textSize.height / 2, rect.minY + 4), max(rect.minY + 4, rect.maxY - textSize.height - 4))
+            let drawRect = CGRect(x: drawX, y: drawY, width: textSize.width, height: textSize.height)
+            ctx.drawLayer { layerCtx in
+                layerCtx.addFilter(.shadow(color: .black.opacity(0.28), radius: 1.2, x: 0, y: 0.8))
+                layerCtx.draw(resolved, in: drawRect)
+            }
         }
     }
 
@@ -1273,31 +1267,27 @@ private struct ImagePreviewContentView: View {
                     attrStr.draw(in: drawRect)
                 case .text:
                     guard !ann.text.isEmpty else { continue }
-                    let fontSize = max(15.0, min(size.width, size.height) * 0.024)
+                    let fontSize = max(16.0, min(size.width, size.height) * 0.026)
+                    let shadow = NSShadow()
+                    shadow.shadowColor = NSColor.black.withAlphaComponent(0.28)
+                    shadow.shadowOffset = NSSize(width: 0, height: -1)
+                    shadow.shadowBlurRadius = 1.5
                     let attrs: [NSAttributedString.Key: Any] = [
-                        .font: NSFont.systemFont(ofSize: fontSize, weight: .semibold),
-                        .foregroundColor: NSColor.white
+                        .font: NSFont.systemFont(ofSize: fontSize, weight: .bold),
+                        .foregroundColor: NSColor(calibratedRed: 0.94, green: 0.16, blue: 0.16, alpha: 1.0),
+                        .shadow: shadow
                     ]
                     let attrStr = NSAttributedString(string: ann.text, attributes: attrs)
-                    let maxTextW = max(size.width * 0.72, 180)
+                    let maxTextW = max(size.width * 0.78, 180)
                     let measured = attrStr.boundingRect(
                         with: NSSize(width: maxTextW, height: size.height * 0.5),
                         options: [.usesLineFragmentOrigin, .usesFontLeading]
                     )
-                    let padX = fontSize * 0.6
-                    let padY = fontSize * 0.32
-                    let pillW = ceil(measured.width) + padX * 2
-                    let pillH = ceil(measured.height) + padY * 2
-                    let pillX = min(max(p1.x - pillW / 2, 6), max(6, size.width - pillW - 6))
-                    let pillY = min(max(p1.y - pillH / 2, 6), max(6, size.height - pillH - 6))
-                    let pillRect = NSRect(x: pillX, y: pillY, width: pillW, height: pillH)
-                    let pill = NSBezierPath(roundedRect: pillRect, xRadius: 7, yRadius: 7)
-                    NSColor(calibratedRed: 0.90, green: 0.20, blue: 0.20, alpha: 0.94).setFill()
-                    pill.fill()
-                    NSColor.white.withAlphaComponent(0.88).setStroke()
-                    pill.lineWidth = max(1.2, strokeW * 0.45)
-                    pill.stroke()
-                    attrStr.draw(in: pillRect.insetBy(dx: padX, dy: padY))
+                    let textW = ceil(measured.width) + 2
+                    let textH = ceil(measured.height) + 2
+                    let textX = min(max(p1.x - textW / 2, 6), max(6, size.width - textW - 6))
+                    let textY = min(max(p1.y - textH / 2, 6), max(6, size.height - textH - 6))
+                    attrStr.draw(in: NSRect(x: textX, y: textY, width: textW, height: textH))
                 }
             }
             return true

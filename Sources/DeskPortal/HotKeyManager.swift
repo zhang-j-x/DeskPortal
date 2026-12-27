@@ -188,6 +188,11 @@ final class ScreenCaptureManager {
     private var isTapInterceptingDrag: Bool = false
     private var tapRetryTimer: Timer?
 
+    /// True when the active CGEventTap is installed and swallowing Option+Left-Drag events.
+    var isActiveInterceptionEnabled: Bool {
+        eventTap != nil
+    }
+
     private var globalMouseDownMonitor: Any?
     private var localMouseDownMonitor: Any?
 
