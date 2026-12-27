@@ -29,6 +29,9 @@ struct PortalView: View {
     @State private var editorFindText = ""
     @State private var editorReplaceText = ""
     @State private var showEditorFindBar = false
+    @State private var editorMatchIndex = 0
+    @State private var editorJumpTrigger = 0
+    @State private var isEditorDropTargeted = false
     @State private var clipboardSearchText = ""
     @State private var dropTargetedTabID: UUID?
     @State private var hoveredItemID: String?
@@ -69,7 +72,10 @@ struct PortalView: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .onDrop(of: [.fileURL], isTargeted: $store.isDropTargeted) { providers in
-            handleDrop(providers: providers, destinationDir: store.currentURL)
+            if store.activeMode == .editor {
+                return handleDropToEditor(providers: providers)
+            }
+            return handleDrop(providers: providers, destinationDir: store.currentURL)
         }
         .onReceive(NotificationCenter.default.publisher(for: .deskPortalFocusSearch)) { note in
             if let targetID = note.object as? UUID, targetID == store.config.id {
@@ -510,6 +516,7 @@ struct PortalView: View {
                         RoundedRectangle(cornerRadius: 7, style: .continuous)
                             .strokeBorder(isActive ? Color.white.opacity(0.16) : Color.clear, lineWidth: 0.6)
                     )
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
@@ -743,12 +750,32 @@ struct PortalView: View {
                     }
                     .help(l10n.t("压缩 JSON 为单行", "Minify JSON"))
 
+                    EditorToolbarPill(title: "Diff", systemName: "arrow.left.arrow.right", isHighlighted: false) {
+                        DiffWindowController.shared.show(initialLeftID: note.id)
+                    }
+                    .help(l10n.t("打开双草稿左右差异对比大窗", "Side-by-side Diff compare"))
+
                     Spacer()
 
                     EditorToolbarPill(title: l10n.t("大窗", "Pop"), systemName: "arrow.up.left.and.arrow.down.right", isHighlighted: false) {
                         openLargeEditor(for: note)
                     }
                     .help(l10n.t("在独立大窗中查看和编辑", "Open in large floating editor"))
+
+                    if note.linkedFileURL != nil {
+                        Button {
+                            editor.saveBackToLinkedFile(noteID: note.id)
+                        } label: {
+                            Image(systemName: "arrow.down.doc")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.white)
+                                .frame(width: 24, height: 24)
+                                .background(Color.green.opacity(0.36))
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .help(l10n.t("直接回写原文件", "Write back to original file"))
+                    }
 
                     Button {
                         beginSaveNote(note)
@@ -768,20 +795,56 @@ struct PortalView: View {
                 .padding(.bottom, 7)
 
                 if showEditorFindBar {
+                    let matchCnt = editor.matchCount(in: note.id, query: editorFindText)
                     VStack(spacing: 6) {
-                        HStack(spacing: 6) {
+                        HStack(spacing: 5) {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 10.5))
                                 .foregroundStyle(.secondary)
-                            TextField(l10n.t("查找内容…", "Find…"), text: $editorFindText)
+                            TextField(l10n.t("查找（回车跳下一个）…", "Find (Enter for next)…"), text: $editorFindText)
                                 .textFieldStyle(.plain)
                                 .font(.system(size: 11.5))
-                            let matchCnt = editor.matchCount(in: note.id, query: editorFindText)
+                                .onChange(of: editorFindText) { _ in
+                                    editorMatchIndex = 0
+                                    editorJumpTrigger += 1
+                                }
+                                .onSubmit {
+                                    guard matchCnt > 0 else { return }
+                                    editorMatchIndex = (editorMatchIndex + 1) % matchCnt
+                                    editorJumpTrigger += 1
+                                }
                             if !editorFindText.isEmpty {
-                                Text("\(matchCnt)")
-                                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                                    .foregroundStyle(matchCnt > 0 ? Color.accentColor : .secondary)
+                                Text(matchCnt > 0 ? "\(((editorMatchIndex % matchCnt) + matchCnt) % matchCnt + 1)/\(matchCnt)" : "0/0")
+                                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(matchCnt > 0 ? Color.cyan : .secondary)
                             }
+                            Button {
+                                guard matchCnt > 0 else { return }
+                                editorMatchIndex = (editorMatchIndex - 1 + matchCnt) % matchCnt
+                                editorJumpTrigger += 1
+                            } label: {
+                                Image(systemName: "chevron.up")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .frame(width: 18, height: 18)
+                                    .background(Color.white.opacity(0.08))
+                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(matchCnt == 0)
+
+                            Button {
+                                guard matchCnt > 0 else { return }
+                                editorMatchIndex = (editorMatchIndex + 1) % matchCnt
+                                editorJumpTrigger += 1
+                            } label: {
+                                Image(systemName: "chevron.down")
+                                    .font(.system(size: 9.5, weight: .semibold))
+                                    .frame(width: 18, height: 18)
+                                    .background(Color.white.opacity(0.08))
+                                    .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(matchCnt == 0)
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
@@ -833,7 +896,7 @@ struct PortalView: View {
                     .padding(.bottom, 8)
                 }
 
-                // Zed-style recessed code editor (line numbers + live JSON/YAML syntax highlighting)
+                // Zed-style recessed code editor (line numbers + live JSON/YAML syntax highlighting + search highlights)
                 ZStack(alignment: .topLeading) {
                     ZedCodeEditor(
                         text: Binding(
@@ -841,11 +904,14 @@ struct PortalView: View {
                             set: { editor.updateContent(noteID: note.id, newContent: $0) }
                         ),
                         fontSize: 12.0,
-                        isDark: store.config.theme != .glacier
+                        isDark: store.config.theme != .glacier,
+                        searchQuery: showEditorFindBar ? editorFindText : "",
+                        activeMatchIndex: editorMatchIndex,
+                        jumpTrigger: editorJumpTrigger
                     )
 
                     if note.content.isEmpty {
-                        Text(l10n.t("输入文字 / JSON / YAML，或按 Ctrl+V 直接从剪贴板新建草稿…", "Type text / JSON / YAML here, or press Ctrl+V…"))
+                        Text(l10n.t("输入/粘贴文本，或直接拖入 .json / .yml / .log / .md 文件…", "Type, paste, or drop a .json / .yml / .log / .md file here…"))
                             .font(.system(size: 11.5))
                             .foregroundStyle(.secondary.opacity(0.6))
                             .padding(.leading, 48)
@@ -860,11 +926,14 @@ struct PortalView: View {
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.09), lineWidth: 0.7)
+                        .strokeBorder(isEditorDropTargeted ? Color.accentColor : Color.white.opacity(0.09), lineWidth: isEditorDropTargeted ? 1.8 : 0.7)
                 )
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .padding(.horizontal, 10)
                 .padding(.bottom, 8)
+                .onDrop(of: [.fileURL], isTargeted: $isEditorDropTargeted) { providers in
+                    handleDropToEditor(providers: providers)
+                }
 
                 // Clean footer
                 HStack {
@@ -1888,6 +1957,39 @@ struct PortalView: View {
     }
 
     // MARK: - Drop Handling
+
+    private func handleDropToEditor(providers: [NSItemProvider]) -> Bool {
+        let group = DispatchGroup()
+        var urls: [URL] = []
+        let lock = NSLock()
+
+        for provider in providers {
+            if provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
+                group.enter()
+                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                    defer { group.leave() }
+                    var resolved: URL?
+                    if let data = item as? Data {
+                        resolved = URL(dataRepresentation: data, relativeTo: nil)
+                    } else if let url = item as? URL {
+                        resolved = url
+                    }
+                    if let u = resolved {
+                        lock.lock()
+                        urls.append(u)
+                        lock.unlock()
+                    }
+                }
+            }
+        }
+
+        group.notify(queue: .main) {
+            for u in urls {
+                _ = editor.openDroppedFile(u)
+            }
+        }
+        return !providers.isEmpty
+    }
 
     private func handleDrop(providers: [NSItemProvider], destinationDir: URL) -> Bool {
         let copyMode = NSEvent.modifierFlags.contains(.option)

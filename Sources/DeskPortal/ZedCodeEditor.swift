@@ -8,6 +8,9 @@ struct ZedCodeEditor: NSViewRepresentable {
     var fontSize: CGFloat = 12.5
     var isDark: Bool = true
     var placeholder: String = ""
+    var searchQuery: String = ""
+    var activeMatchIndex: Int = 0
+    var jumpTrigger: Int = 0
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -66,15 +69,19 @@ struct ZedCodeEditor: NSViewRepresentable {
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        let prevQuery = context.coordinator.parent.searchQuery
+        let prevIndex = context.coordinator.parent.activeMatchIndex
+        let prevJump = context.coordinator.parent.jumpTrigger
         context.coordinator.parent = self
         guard let textView = context.coordinator.textView else { return }
         context.coordinator.ruler?.isDark = isDark
         textView.insertionPointColor = isDark ? .white : .black
 
+        var needsRehighlight = false
         if textView.string != text && !context.coordinator.isUpdatingFromTextView {
             let selected = textView.selectedRanges
             textView.string = text
-            context.coordinator.applyHighlighting(force: true)
+            needsRehighlight = true
             let maxLen = (text as NSString).length
             let clamped = selected.map { val -> NSValue in
                 let r = val.rangeValue
@@ -85,7 +92,11 @@ struct ZedCodeEditor: NSViewRepresentable {
             if !clamped.isEmpty {
                 textView.selectedRanges = clamped
             }
-            context.coordinator.ruler?.needsDisplay = true
+        }
+
+        let searchChanged = (prevQuery != searchQuery || prevIndex != activeMatchIndex || prevJump != jumpTrigger)
+        if needsRehighlight || searchChanged {
+            context.coordinator.applyHighlighting(force: true, scrollToActiveMatch: searchChanged && !searchQuery.isEmpty)
         }
     }
 
@@ -134,7 +145,7 @@ struct ZedCodeEditor: NSViewRepresentable {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08, execute: work)
         }
 
-        func applyHighlighting(force: Bool) {
+        func applyHighlighting(force: Bool, scrollToActiveMatch: Bool = false) {
             guard let tv = textView, let storage = tv.textStorage else { return }
             let raw = tv.string
             let nsStr = raw as NSString
@@ -177,8 +188,40 @@ struct ZedCodeEditor: NSViewRepresentable {
                 Self.apply(regex: Self.commentRegex, in: nsStr, range: fullRange, storage: storage, color: commentColor)
             }
 
+            // 7. Search match yellow/orange highlight overlay
+            var activeRangeToScroll: NSRange?
+            let query = parent.searchQuery
+            if !query.isEmpty && nsStr.length > 0 {
+                let normalHighlight = NSColor.systemYellow.withAlphaComponent(isDark ? 0.34 : 0.45)
+                let activeHighlight = NSColor.systemOrange.withAlphaComponent(isDark ? 0.72 : 0.78)
+                var ranges: [NSRange] = []
+                var searchLoc = 0
+                while searchLoc < nsStr.length {
+                    let r = nsStr.range(of: query, options: [.caseInsensitive], range: NSRange(location: searchLoc, length: nsStr.length - searchLoc))
+                    if r.location == NSNotFound || r.length == 0 { break }
+                    ranges.append(r)
+                    searchLoc = r.location + r.length
+                    if ranges.count >= 500 { break }
+                }
+                if !ranges.isEmpty {
+                    let safeIdx = ((parent.activeMatchIndex % ranges.count) + ranges.count) % ranges.count
+                    for (idx, r) in ranges.enumerated() {
+                        storage.addAttribute(.backgroundColor, value: idx == safeIdx ? activeHighlight : normalHighlight, range: r)
+                        if idx == safeIdx {
+                            storage.addAttribute(.foregroundColor, value: NSColor.black, range: r)
+                            activeRangeToScroll = r
+                        }
+                    }
+                }
+            }
+
             storage.endEditing()
             ruler?.needsDisplay = true
+
+            if scrollToActiveMatch, let target = activeRangeToScroll {
+                tv.scrollRangeToVisible(target)
+                tv.showFindIndicator(for: target)
+            }
         }
 
         private static func apply(

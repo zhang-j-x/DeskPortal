@@ -1080,6 +1080,8 @@ private struct LargeNoteEditorView: View {
     @State private var replaceText = ""
     @State private var showFindBar = false
     @State private var caseSensitive = false
+    @State private var activeMatchIndex = 0
+    @State private var jumpTrigger = 0
 
     private var currentNote: ScratchNote? {
         editor.notes.first(where: { $0.id == noteID })
@@ -1159,6 +1161,22 @@ private struct LargeNoteEditorView: View {
                 .buttonStyle(.plain)
                 .help(l10n.t("复制全文", "Copy all"))
 
+                if let note = currentNote, note.linkedFileURL != nil {
+                    Button {
+                        editor.saveBackToLinkedFile(noteID: noteID)
+                    } label: {
+                        Label(l10n.t("回写", "Write"), systemImage: "arrow.down.doc")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.95))
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4.5)
+                            .background(Color.green.opacity(0.32))
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help(l10n.t("直接回写原文件：\(note.linkedFilePath ?? "")", "Save back to original file"))
+                }
+
                 if let note = currentNote {
                     Button {
                         onRequestSave(note)
@@ -1191,19 +1209,51 @@ private struct LargeNoteEditorView: View {
             .background(Color(red: 0.14, green: 0.15, blue: 0.19))
 
             if showFindBar {
-                HStack(spacing: 8) {
-                    TextField(l10n.t("查找内容…", "Find…"), text: $findText)
+                let count = editor.matchCount(in: noteID, query: findText, caseSensitive: caseSensitive)
+                HStack(spacing: 6) {
+                    TextField(l10n.t("查找内容（回车跳下一个）…", "Find (Enter for next)…"), text: $findText)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12))
+                        .onChange(of: findText) { _ in
+                            activeMatchIndex = 0
+                            jumpTrigger += 1
+                        }
+                        .onSubmit {
+                            guard count > 0 else { return }
+                            activeMatchIndex = (activeMatchIndex + 1) % count
+                            jumpTrigger += 1
+                        }
+
+                    Text(findText.isEmpty ? "" : (count > 0 ? "\(((activeMatchIndex % count) + count) % count + 1)/\(count)" : "0/0"))
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(count > 0 ? Color.cyan : .secondary)
+                        .frame(minWidth: 36)
+
+                    Button {
+                        guard count > 0 else { return }
+                        activeMatchIndex = (activeMatchIndex - 1 + count) % count
+                        jumpTrigger += 1
+                    } label: {
+                        Image(systemName: "chevron.up")
+                    }
+                    .controlSize(.small)
+                    .disabled(count == 0)
+                    .help(l10n.t("上一个匹配", "Previous match"))
+
+                    Button {
+                        guard count > 0 else { return }
+                        activeMatchIndex = (activeMatchIndex + 1) % count
+                        jumpTrigger += 1
+                    } label: {
+                        Image(systemName: "chevron.down")
+                    }
+                    .controlSize(.small)
+                    .disabled(count == 0)
+                    .help(l10n.t("下一个匹配", "Next match"))
+
                     TextField(l10n.t("替换为…", "Replace with…"), text: $replaceText)
                         .textFieldStyle(.roundedBorder)
                         .font(.system(size: 12))
-
-                    let count = editor.matchCount(in: noteID, query: findText, caseSensitive: caseSensitive)
-                    Text(findText.isEmpty ? "" : "\(count)")
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundStyle(count > 0 ? Color.cyan : .secondary)
-                        .frame(minWidth: 24)
 
                     Button(l10n.t("替换", "Replace")) {
                         editor.replaceFirst(in: noteID, find: findText, replaceWith: replaceText, caseSensitive: caseSensitive)
@@ -1230,7 +1280,10 @@ private struct LargeNoteEditorView: View {
                     set: { editor.updateContent(noteID: noteID, newContent: $0) }
                 ),
                 fontSize: 13.0,
-                isDark: true
+                isDark: true,
+                searchQuery: showFindBar ? findText : "",
+                activeMatchIndex: activeMatchIndex,
+                jumpTrigger: jumpTrigger
             )
             .padding(.horizontal, 4)
             .padding(.vertical, 4)
@@ -1265,6 +1318,318 @@ private struct LargeNoteEditorView: View {
                 .keyboardShortcut(.cancelAction)
                 .opacity(0)
         )
+    }
+}
+
+// MARK: - Side-by-Side Dual Note Diff Window
+
+@MainActor
+final class DiffWindowController: NSObject, NSWindowDelegate {
+    static let shared = DiffWindowController()
+    private var panel: NSPanel?
+
+    func show(initialLeftID: UUID? = nil, initialRightID: UUID? = nil) {
+        if let existing = panel, existing.isVisible {
+            NSApp.activate(ignoringOtherApps: true)
+            existing.makeKeyAndOrderFront(nil)
+            return
+        }
+
+        let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
+        let w: CGFloat = min(1060, screen.width * 0.82)
+        let h: CGFloat = min(660, screen.height * 0.78)
+        let rect = NSRect(x: screen.midX - w / 2, y: screen.midY - h / 2, width: w, height: h)
+
+        let p = FloatingPinPanel(
+            contentRect: rect,
+            styleMask: [.borderless, .resizable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        p.isOpaque = false
+        p.backgroundColor = .clear
+        p.hasShadow = true
+        p.minSize = NSSize(width: 640, height: 380)
+        p.isMovableByWindowBackground = true
+        p.level = .floating
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+        p.appearance = NSAppearance(named: .darkAqua)
+        p.isReleasedWhenClosed = false
+        p.delegate = self
+
+        let view = SideBySideDiffView(
+            initialLeftID: initialLeftID,
+            initialRightID: initialRightID,
+            onClose: { [weak p] in p?.close() }
+        )
+        let hosting = NSHostingView(rootView: view)
+        hosting.wantsLayer = true
+        hosting.layer?.cornerRadius = 14
+        hosting.layer?.masksToBounds = true
+        p.contentView = hosting
+        panel = p
+
+        NSApp.activate(ignoringOtherApps: true)
+        p.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let closing = notification.object as? NSPanel {
+            closing.contentView = nil
+        }
+        panel = nil
+    }
+}
+
+private struct SideBySideDiffView: View {
+    let initialLeftID: UUID?
+    let initialRightID: UUID?
+    let onClose: () -> Void
+
+    @ObservedObject private var editor = EditorStore.shared
+    @ObservedObject private var l10n = L10n.shared
+    @State private var leftID: UUID?
+    @State private var rightID: UUID?
+    @State private var onlyShowChanges = false
+
+    private var leftNote: ScratchNote? {
+        editor.notes.first(where: { $0.id == leftID }) ?? editor.notes.first
+    }
+
+    private var rightNote: ScratchNote? {
+        editor.notes.first(where: { $0.id == rightID }) ?? (editor.notes.count > 1 ? editor.notes[1] : editor.notes.first)
+    }
+
+    private var allRows: [SideBySideDiffRow] {
+        TextDiffEngine.computeSideBySide(left: leftNote?.content ?? "", right: rightNote?.content ?? "")
+    }
+
+    private var visibleRows: [SideBySideDiffRow] {
+        onlyShowChanges ? allRows.filter { $0.kind != .unchanged } : allRows
+    }
+
+    var body: some View {
+        let rows = allRows
+        let addedCnt = rows.filter { $0.kind == .added }.count
+        let removedCnt = rows.filter { $0.kind == .removed }.count
+        let modifiedCnt = rows.filter { $0.kind == .modified }.count
+
+        VStack(spacing: 0) {
+            // Header
+            HStack(spacing: 10) {
+                Image(systemName: "arrow.left.arrow.right.square")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.cyan)
+                Text(l10n.t("双草稿差异对比 (Diff)", "Side-by-Side Diff"))
+                    .font(.system(size: 13.5, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white)
+
+                Spacer()
+
+                Button {
+                    if let lid = leftNote?.id { editor.formatJSON(noteID: lid) }
+                    if let rid = rightNote?.id, rid != leftNote?.id { editor.formatJSON(noteID: rid) }
+                } label: {
+                    Label(l10n.t("格式化两侧 JSON", "Format Both JSON"), systemImage: "curlybraces")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.9))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4.5)
+                        .background(Color.white.opacity(0.09))
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+
+                Toggle(l10n.t("仅看差异", "Changes only"), isOn: $onlyShowChanges)
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(.white.opacity(0.85))
+
+                Button {
+                    onClose()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10.5, weight: .bold))
+                        .foregroundStyle(.white.opacity(0.7))
+                        .frame(width: 24, height: 24)
+                        .background(Color.white.opacity(0.08))
+                        .clipShape(Circle())
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+            .background(Color(red: 0.14, green: 0.15, blue: 0.19))
+
+            // Dual note pickers
+            HStack(spacing: 0) {
+                HStack(spacing: 6) {
+                    Text(l10n.t("左侧 (旧):", "Left:"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Picker("Left", selection: Binding(
+                        get: { leftNote?.id ?? UUID() },
+                        set: { leftID = $0 }
+                    )) {
+                        ForEach(editor.notes) { n in
+                            Text(n.title).tag(n.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 260)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity)
+
+                Rectangle().fill(Color.white.opacity(0.1)).frame(width: 1)
+
+                HStack(spacing: 6) {
+                    Text(l10n.t("右侧 (新):", "Right:"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(.secondary)
+                    Picker("Right", selection: Binding(
+                        get: { rightNote?.id ?? UUID() },
+                        set: { rightID = $0 }
+                    )) {
+                        ForEach(editor.notes) { n in
+                            Text(n.title).tag(n.id)
+                        }
+                    }
+                    .labelsHidden()
+                    .frame(maxWidth: 260)
+                    Spacer()
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .frame(maxWidth: .infinity)
+            }
+            .background(Color(red: 0.12, green: 0.13, blue: 0.17))
+
+            Divider().opacity(0.2)
+
+            // Diff lines body
+            if visibleRows.isEmpty {
+                VStack(spacing: 8) {
+                    Spacer()
+                    Image(systemName: "checkmark.circle")
+                        .font(.system(size: 28))
+                        .foregroundStyle(.green.opacity(0.8))
+                    Text(l10n.t("两份文本内容完全一致", "Both notes are identical"))
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(visibleRows) { row in
+                            diffRowView(row)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                }
+            }
+
+            // Footer summary
+            HStack(spacing: 12) {
+                Text("+\(addedCnt) \(l10n.t("新增", "added"))")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.green)
+                Text("-\(removedCnt) \(l10n.t("删除", "removed"))")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.red.opacity(0.9))
+                Text("~\(modifiedCnt) \(l10n.t("修改", "modified"))")
+                    .font(.system(size: 11, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.orange)
+                Spacer()
+                Text("Esc \(l10n.t("关闭", "to close"))")
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 7)
+            .background(Color(red: 0.14, green: 0.15, blue: 0.19))
+        }
+        .background(Color(red: 0.11, green: 0.12, blue: 0.15))
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.16), lineWidth: 1)
+        )
+        .onAppear {
+            if leftID == nil { leftID = initialLeftID ?? editor.notes.first?.id }
+            if rightID == nil {
+                rightID = initialRightID ?? (editor.notes.count > 1 ? editor.notes[1].id : editor.notes.first?.id)
+            }
+        }
+        .background(
+            Button("") { onClose() }
+                .keyboardShortcut(.cancelAction)
+                .opacity(0)
+        )
+    }
+
+    private func diffRowView(_ row: SideBySideDiffRow) -> some View {
+        let leftBg: Color = {
+            switch row.kind {
+            case .removed, .modified: return Color.red.opacity(0.18)
+            case .added: return Color.white.opacity(0.02)
+            case .unchanged: return Color.clear
+            }
+        }()
+        let rightBg: Color = {
+            switch row.kind {
+            case .added, .modified: return Color.green.opacity(0.18)
+            case .removed: return Color.white.opacity(0.02)
+            case .unchanged: return Color.clear
+            }
+        }()
+
+        return HStack(spacing: 0) {
+            // Left side
+            HStack(alignment: .top, spacing: 8) {
+                Text(row.leftLineNumber.map(String.init) ?? "")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.32))
+                    .frame(width: 34, alignment: .trailing)
+                Text(row.kind == .removed || row.kind == .modified ? "-" : " ")
+                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.red.opacity(0.85))
+                Text(row.leftText.isEmpty ? " " : row.leftText)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2.5)
+            .background(leftBg)
+            .frame(maxWidth: .infinity)
+
+            Rectangle().fill(Color.white.opacity(0.08)).frame(width: 1)
+
+            // Right side
+            HStack(alignment: .top, spacing: 8) {
+                Text(row.rightLineNumber.map(String.init) ?? "")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.32))
+                    .frame(width: 34, alignment: .trailing)
+                Text(row.kind == .added || row.kind == .modified ? "+" : " ")
+                    .font(.system(size: 11.5, weight: .bold, design: .monospaced))
+                    .foregroundStyle(.green.opacity(0.9))
+                Text(row.rightText.isEmpty ? " " : row.rightText)
+                    .font(.system(size: 12, design: .monospaced))
+                    .foregroundStyle(.white.opacity(0.92))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2.5)
+            .background(rightBg)
+            .frame(maxWidth: .infinity)
+        }
     }
 }
 
@@ -1335,3 +1700,4 @@ private struct PinnedTextNoteView: View {
         )
     }
 }
+

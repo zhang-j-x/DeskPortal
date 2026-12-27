@@ -6,6 +6,7 @@ struct ScratchNote: Identifiable, Codable, Equatable {
     var title: String
     var content: String
     var updatedAt: Date
+    var linkedFilePath: String? = nil
 
     var formattedTime: String {
         Self.formatter.string(from: updatedAt)
@@ -18,7 +19,16 @@ struct ScratchNote: Identifiable, Codable, Equatable {
     }
 
     var suggestedExtension: String {
-        isLikelyJSON ? "json" : "txt"
+        if let linked = linkedFilePath {
+            let ext = URL(fileURLWithPath: linked).pathExtension
+            if !ext.isEmpty { return ext }
+        }
+        return isLikelyJSON ? "json" : "txt"
+    }
+
+    var linkedFileURL: URL? {
+        guard let p = linkedFilePath, !p.isEmpty else { return nil }
+        return URL(fileURLWithPath: p)
     }
 
     private static let formatter: DateFormatter = {
@@ -257,6 +267,61 @@ final class EditorStore: ObservableObject {
         showStatus(L10n.shared.t("已复制全文", "Copied text"))
     }
 
+    // MARK: - Open Dropped Text File & Save Back
+
+    @discardableResult
+    func openDroppedFile(_ url: URL) -> ScratchNote? {
+        let stdURL = url.standardizedFileURL
+        // If already opened from this exact file, focus it and reload fresh content
+        if let idx = notes.firstIndex(where: { $0.linkedFilePath == stdURL.path }) {
+            if let fresh = try? String(contentsOf: stdURL, encoding: .utf8) {
+                notes[idx].content = fresh
+                notes[idx].updatedAt = Date()
+            }
+            activeNoteID = notes[idx].id
+            persistNow()
+            showStatus(L10n.shared.t("已重新载入「\(stdURL.lastPathComponent)」", "Reloaded \"\(stdURL.lastPathComponent)\""))
+            return notes[idx]
+        }
+
+        // Guard against huge binary files (> 5 MB)
+        if let attrs = try? fm.attributesOfItem(atPath: stdURL.path),
+           let size = attrs[.size] as? Int64, size > 5 * 1024 * 1024 {
+            showStatus(L10n.shared.t("文件超过 5MB，暂不支持直接编辑", "File exceeds 5MB limit"))
+            return nil
+        }
+
+        guard let data = try? Data(contentsOf: stdURL),
+              let content = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
+            showStatus(L10n.shared.t("无法作为文本读取「\(stdURL.lastPathComponent)」", "Cannot read \"\(stdURL.lastPathComponent)\" as text"))
+            return nil
+        }
+
+        let note = ScratchNote(
+            id: UUID(),
+            title: stdURL.lastPathComponent,
+            content: content,
+            updatedAt: Date(),
+            linkedFilePath: stdURL.path
+        )
+        notes.insert(note, at: 0)
+        activeNoteID = note.id
+        persistNow()
+        showStatus(L10n.shared.t("已打开「\(stdURL.lastPathComponent)」", "Opened \"\(stdURL.lastPathComponent)\""))
+        return note
+    }
+
+    func saveBackToLinkedFile(noteID: UUID) {
+        guard let note = notes.first(where: { $0.id == noteID }),
+              let targetURL = note.linkedFileURL else { return }
+        do {
+            try note.content.write(to: targetURL, atomically: true, encoding: .utf8)
+            showStatus(L10n.shared.t("已回写原文件「\(targetURL.lastPathComponent)」", "Saved back to \"\(targetURL.lastPathComponent)\""))
+        } catch {
+            showStatus(L10n.shared.t("回写失败：\(error.localizedDescription)", "Save back failed: \(error.localizedDescription)"))
+        }
+    }
+
     // MARK: - Save to Disk / Workspace Folder
 
     func saveNote(_ note: ScratchNote, customName: String, toDirectory dir: URL) {
@@ -365,5 +430,96 @@ final class EditorStore: ObservableObject {
             .replacingOccurrences(of: ":", with: "-")
         if cleaned.isEmpty { return fallback }
         return String(cleaned.prefix(16))
+    }
+}
+
+// MARK: - Line-by-Line Side-by-Side Diff Engine
+
+enum DiffLineKind {
+    case unchanged
+    case removed
+    case added
+    case modified
+}
+
+struct SideBySideDiffRow: Identifiable {
+    let id = UUID()
+    let leftLineNumber: Int?
+    let leftText: String
+    let rightLineNumber: Int?
+    let rightText: String
+    let kind: DiffLineKind
+}
+
+enum TextDiffEngine {
+    static func computeSideBySide(left: String, right: String) -> [SideBySideDiffRow] {
+        let leftLines = left.isEmpty ? [] : left.components(separatedBy: "\n")
+        let rightLines = right.isEmpty ? [] : right.components(separatedBy: "\n")
+        let diff = rightLines.difference(from: leftLines)
+
+        var removedOffsets = Set<Int>()
+        var insertedByOffset: [Int: String] = [:]
+        for change in diff {
+            switch change {
+            case .remove(let offset, _, _):
+                removedOffsets.insert(offset)
+            case .insert(let offset, let element, _):
+                insertedByOffset[offset] = element
+            }
+        }
+
+        var rows: [SideBySideDiffRow] = []
+        var li = 0
+        var ri = 0
+
+        while li < leftLines.count || ri < rightLines.count {
+            var pendingRemoved: [(Int, String)] = []
+            while li < leftLines.count && removedOffsets.contains(li) {
+                pendingRemoved.append((li + 1, leftLines[li]))
+                li += 1
+            }
+
+            var pendingAdded: [(Int, String)] = []
+            while ri < rightLines.count && insertedByOffset[ri] != nil {
+                pendingAdded.append((ri + 1, rightLines[ri]))
+                ri += 1
+            }
+
+            if !pendingRemoved.isEmpty || !pendingAdded.isEmpty {
+                let count = max(pendingRemoved.count, pendingAdded.count)
+                for k in 0..<count {
+                    let lItem = k < pendingRemoved.count ? pendingRemoved[k] : nil
+                    let rItem = k < pendingAdded.count ? pendingAdded[k] : nil
+                    let kind: DiffLineKind
+                    if lItem != nil && rItem != nil {
+                        kind = .modified
+                    } else if lItem != nil {
+                        kind = .removed
+                    } else {
+                        kind = .added
+                    }
+                    rows.append(SideBySideDiffRow(
+                        leftLineNumber: lItem?.0,
+                        leftText: lItem?.1 ?? "",
+                        rightLineNumber: rItem?.0,
+                        rightText: rItem?.1 ?? "",
+                        kind: kind
+                    ))
+                }
+            } else if li < leftLines.count && ri < rightLines.count {
+                rows.append(SideBySideDiffRow(
+                    leftLineNumber: li + 1,
+                    leftText: leftLines[li],
+                    rightLineNumber: ri + 1,
+                    rightText: rightLines[ri],
+                    kind: .unchanged
+                ))
+                li += 1
+                ri += 1
+            } else {
+                break
+            }
+        }
+        return rows
     }
 }
