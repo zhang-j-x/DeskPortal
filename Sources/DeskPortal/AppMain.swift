@@ -57,9 +57,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         GlobalHotKeyManager.shared.unregisterAll()
     }
 
-    /// Accessory (LSUIElement) apps still need a mainMenu with an Edit submenu so NSTextView/TextField respond to Cmd+C/V/X/A/Z.
+    /// Accessory (LSUIElement) apps still need a mainMenu with App menu at index 0 and Edit menu at index 1
+    /// so every NSTextField / NSTextView across all windows/panels responds to Cmd+C/V/X/A/Z.
     private func setupMainMenuForStandardShortcuts() {
         let mainMenu = NSMenu()
+
+        // Index 0: Application menu (required by macOS so Edit menu at index 1 routes key equivalents)
+        let appMenuItem = NSMenuItem()
+        let appMenu = NSMenu(title: "DeskPortal")
+        appMenu.addItem(withTitle: "Quit DeskPortal", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenuItem.submenu = appMenu
+        mainMenu.addItem(appMenuItem)
+
+        // Index 1: Edit menu
         let editMenuItem = NSMenuItem()
         let editMenu = NSMenu(title: "Edit")
         editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
@@ -71,6 +81,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         editMenu.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editMenuItem.submenu = editMenu
         mainMenu.addItem(editMenuItem)
+
         NSApp.mainMenu = mainMenu
     }
 
