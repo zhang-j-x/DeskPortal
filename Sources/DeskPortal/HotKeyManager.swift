@@ -183,6 +183,11 @@ final class ScreenCaptureManager {
         }
     }
 
+    private var eventTap: CFMachPort?
+    private var eventTapRunLoopSource: CFRunLoopSource?
+    private var isTapInterceptingDrag: Bool = false
+    private var tapRetryTimer: Timer?
+
     private var globalMouseDownMonitor: Any?
     private var localMouseDownMonitor: Any?
 
@@ -214,6 +219,10 @@ final class ScreenCaptureManager {
     }
 
     func updateMouseMonitor() {
+        tearDownEventTap()
+        tapRetryTimer?.invalidate()
+        tapRetryTimer = nil
+
         if let g = globalMouseDownMonitor {
             NSEvent.removeMonitor(g)
             globalMouseDownMonitor = nil
@@ -225,12 +234,20 @@ final class ScreenCaptureManager {
 
         guard isOptionLeftClickEnabled else { return }
 
+        // Prefer active CGEventTap so Option+Left-Drag events are swallowed and
+        // never leak to underlying apps (preventing accidental text selection / clicks).
+        if installActiveEventTap() {
+            return
+        }
+
+        // Fallback when Accessibility permission is not yet granted:
+        // keep passive NSEvent monitors working and auto-upgrade once granted.
         globalMouseDownMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             guard flags == .option else { return }
             let startPt = NSEvent.mouseLocation
             Task { @MainActor in
-                self?.beginDragCapture(at: startPt)
+                self?.beginDragCapture(at: startPt, drivenByEventTap: false)
             }
         }
 
@@ -239,17 +256,146 @@ final class ScreenCaptureManager {
             if flags == .option {
                 let startPt = NSEvent.mouseLocation
                 Task { @MainActor in
-                    self?.beginDragCapture(at: startPt)
+                    self?.beginDragCapture(at: startPt, drivenByEventTap: false)
                 }
                 return nil
             }
             return event
         }
+
+        tapRetryTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, self.isOptionLeftClickEnabled, self.eventTap == nil else { return }
+                if AXIsProcessTrusted() {
+                    self.updateMouseMonitor()
+                }
+            }
+        }
+    }
+
+    private func installActiveEventTap() -> Bool {
+        let mask: CGEventMask =
+            (1 << CGEventType.leftMouseDown.rawValue) |
+            (1 << CGEventType.leftMouseDragged.rawValue) |
+            (1 << CGEventType.leftMouseUp.rawValue) |
+            (1 << CGEventType.keyDown.rawValue)
+
+        let callback: CGEventTapCallBack = { proxy, type, event, userInfo in
+            guard let userInfo else { return Unmanaged.passUnretained(event) }
+            let manager = Unmanaged<ScreenCaptureManager>.fromOpaque(userInfo).takeUnretainedValue()
+            return MainActor.assumeIsolated {
+                manager.handleEventTap(proxy: proxy, type: type, event: event)
+            }
+        }
+
+        guard let tap = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: callback,
+            userInfo: Unmanaged.passUnretained(self).toOpaque()
+        ) else {
+            return false
+        }
+
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+
+        self.eventTap = tap
+        self.eventTapRunLoopSource = source
+        return true
+    }
+
+    private func tearDownEventTap() {
+        isTapInterceptingDrag = false
+        if let tap = eventTap {
+            CGEvent.tapEnable(tap: tap, enable: false)
+            CFMachPortInvalidate(tap)
+            eventTap = nil
+        }
+        if let source = eventTapRunLoopSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            eventTapRunLoopSource = nil
+        }
+    }
+
+    private func cocoaPoint(from cgPoint: CGPoint) -> NSPoint {
+        let primaryHeight = CGDisplayBounds(CGMainDisplayID()).height
+        return NSPoint(x: cgPoint.x, y: primaryHeight - cgPoint.y)
+    }
+
+    private func handleEventTap(
+        proxy: CGEventTapProxy,
+        type: CGEventType,
+        event: CGEvent
+    ) -> Unmanaged<CGEvent>? {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let tap = eventTap {
+                CGEvent.tapEnable(tap: tap, enable: true)
+            }
+            return Unmanaged.passUnretained(event)
+        }
+
+        switch type {
+        case .leftMouseDown:
+            guard !isTapInterceptingDrag, !isCapturing else {
+                return Unmanaged.passUnretained(event)
+            }
+            let relevantMask: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskCommand]
+            guard event.flags.intersection(relevantMask) == .maskAlternate else {
+                return Unmanaged.passUnretained(event)
+            }
+            isTapInterceptingDrag = true
+            let pt = cocoaPoint(from: event.location)
+            DispatchQueue.main.async { [weak self] in
+                self?.beginDragCapture(at: pt, drivenByEventTap: true)
+            }
+            return nil
+
+        case .leftMouseDragged:
+            guard isTapInterceptingDrag else {
+                return Unmanaged.passUnretained(event)
+            }
+            let pt = cocoaPoint(from: event.location)
+            DispatchQueue.main.async { [weak self] in
+                self?.updateDragCapture(to: pt)
+            }
+            return nil
+
+        case .leftMouseUp:
+            guard isTapInterceptingDrag else {
+                return Unmanaged.passUnretained(event)
+            }
+            isTapInterceptingDrag = false
+            let pt = cocoaPoint(from: event.location)
+            DispatchQueue.main.async { [weak self] in
+                self?.finishDragCapture(at: pt)
+            }
+            return nil
+
+        case .keyDown:
+            guard isTapInterceptingDrag else {
+                return Unmanaged.passUnretained(event)
+            }
+            if event.getIntegerValueField(.keyboardEventKeycode) == 53 { // Esc
+                isTapInterceptingDrag = false
+                DispatchQueue.main.async { [weak self] in
+                    self?.cancelDragCapture()
+                }
+                return nil
+            }
+            return Unmanaged.passUnretained(event)
+
+        default:
+            return Unmanaged.passUnretained(event)
+        }
     }
 
     // MARK: - Single-Drag Option + Left Click Capture
 
-    private func beginDragCapture(at startPoint: NSPoint) {
+    private func beginDragCapture(at startPoint: NSPoint, drivenByEventTap: Bool) {
         guard !isDraggingCapture, !isCapturing else { return }
         isDraggingCapture = true
         dragStartScreenPoint = startPoint
@@ -279,37 +425,39 @@ final class ScreenCaptureManager {
         self.overlayWindow = win
         self.overlayView = view
 
-        dragGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDragged) { [weak self] _ in
-            let pt = NSEvent.mouseLocation
-            Task { @MainActor in self?.updateDragCapture(to: pt) }
-        }
-        dragLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDragged) { [weak self] event in
-            let pt = NSEvent.mouseLocation
-            Task { @MainActor in self?.updateDragCapture(to: pt) }
-            return event
-        }
-
-        upGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] _ in
-            let pt = NSEvent.mouseLocation
-            Task { @MainActor in self?.finishDragCapture(at: pt) }
-        }
-        upLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
-            let pt = NSEvent.mouseLocation
-            Task { @MainActor in self?.finishDragCapture(at: pt) }
-            return event
-        }
-
-        escGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if event.keyCode == 53 { // Esc
-                Task { @MainActor in self?.cancelDragCapture() }
+        if !drivenByEventTap {
+            dragGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDragged) { [weak self] _ in
+                let pt = NSEvent.mouseLocation
+                Task { @MainActor in self?.updateDragCapture(to: pt) }
             }
-        }
-        escLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            if event.keyCode == 53 {
-                Task { @MainActor in self?.cancelDragCapture() }
-                return nil
+            dragLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDragged) { [weak self] event in
+                let pt = NSEvent.mouseLocation
+                Task { @MainActor in self?.updateDragCapture(to: pt) }
+                return event
             }
-            return event
+
+            upGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] _ in
+                let pt = NSEvent.mouseLocation
+                Task { @MainActor in self?.finishDragCapture(at: pt) }
+            }
+            upLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
+                let pt = NSEvent.mouseLocation
+                Task { @MainActor in self?.finishDragCapture(at: pt) }
+                return event
+            }
+
+            escGlobalMonitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                if event.keyCode == 53 { // Esc
+                    Task { @MainActor in self?.cancelDragCapture() }
+                }
+            }
+            escLocalMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                if event.keyCode == 53 {
+                    Task { @MainActor in self?.cancelDragCapture() }
+                    return nil
+                }
+                return event
+            }
         }
         // Safety timeout in case mouseUp is swallowed by a space switch or secure prompt
         let timeout = DispatchWorkItem { [weak self] in
@@ -361,6 +509,7 @@ final class ScreenCaptureManager {
 
     private func cleanupDragOverlay() {
         isDraggingCapture = false
+        isTapInterceptingDrag = false
         dragTimeoutWorkItem?.cancel()
         dragTimeoutWorkItem = nil
         overlayWindow?.orderOut(nil)
