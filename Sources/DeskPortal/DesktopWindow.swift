@@ -1483,7 +1483,7 @@ private struct SideBySideDiffView: View {
                 .padding(.vertical, 7)
                 .frame(maxWidth: .infinity)
 
-                Rectangle().fill(Color.white.opacity(0.1)).frame(width: 1)
+                Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1, height: 18)
 
                 HStack(spacing: 6) {
                     Text(l10n.t("右侧 (新):", "Right:"))
@@ -1502,9 +1502,9 @@ private struct SideBySideDiffView: View {
                     Spacer()
                 }
                 .padding(.horizontal, 14)
-                .padding(.vertical, 7)
                 .frame(maxWidth: .infinity)
             }
+            .frame(height: 36)
             .background(Color(red: 0.12, green: 0.13, blue: 0.17))
 
             Divider().opacity(0.2)
