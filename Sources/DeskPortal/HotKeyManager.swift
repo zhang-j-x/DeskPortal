@@ -264,11 +264,16 @@ final class ScreenCaptureManager {
             guard flags == .option else { return }
             let startPt = NSEvent.mouseLocation
             Task { @MainActor in
+                guard !SnipasteOverlayController.shared.isActive else { return }
                 self?.beginDragCapture(at: startPt, drivenByEventTap: false)
             }
         }
 
         localMouseDownMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            // Never intercept clicks while the Snipaste fullscreen overlay is active
+            if SnipasteOverlayController.shared.isActive {
+                return event
+            }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             if flags == .option {
                 let startPt = NSEvent.mouseLocation
@@ -413,7 +418,7 @@ final class ScreenCaptureManager {
     // MARK: - Single-Drag Option + Left Click Capture
 
     private func beginDragCapture(at startPoint: NSPoint, drivenByEventTap: Bool) {
-        guard !isDraggingCapture, !isCapturing else { return }
+        guard !isDraggingCapture, !isCapturing, !SnipasteOverlayController.shared.isActive else { return }
         isDraggingCapture = true
         dragStartScreenPoint = startPoint
 

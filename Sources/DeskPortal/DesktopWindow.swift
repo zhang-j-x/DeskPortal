@@ -595,11 +595,11 @@ final class ImagePreviewWindowController: NSObject, NSWindowDelegate {
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let rect: NSRect
         if let exact = targetFrame {
-            // Pin right in place where the user dragged! Keep minimum width only if too tiny for toolbar
-            let w = max(exact.width, 160)
-            let h = max(exact.height, 90)
-            let x = exact.midX - w / 2
-            let y = exact.midY - h / 2
+            // Pin right in place where the user dragged! Snap to integer pixels to prevent 0.5px blur on 1x displays
+            let w = round(max(exact.width, 160))
+            let h = round(max(exact.height, 90))
+            let x = round(exact.midX - w / 2)
+            let y = round(exact.midY - h / 2)
             rect = NSRect(x: x, y: y, width: w, height: h)
         } else {
             let targetW = min(max(image.size.width + 24, 380), screen.width * 0.65)
@@ -755,11 +755,12 @@ private struct ImagePreviewContentView: View {
 
             GeometryReader { geo in
                 let fitted = fittedImageRect(in: geo.size)
-                ZStack {
+                ZStack(alignment: .topLeading) {
                     Image(nsImage: image)
                         .resizable()
+                        .interpolation(.high)
                         .frame(width: fitted.width, height: fitted.height)
-                        .position(x: fitted.midX, y: fitted.midY)
+                        .offset(x: fitted.minX, y: fitted.minY)
 
                     // Annotation overlay
                     Canvas { ctx, _ in
@@ -1131,9 +1132,14 @@ private struct ImagePreviewContentView: View {
     private func fittedImageRect(in container: CGSize) -> CGRect {
         guard image.size.width > 0, image.size.height > 0 else { return .zero }
         let scale = min(container.width / image.size.width, container.height / image.size.height)
-        let w = image.size.width * scale
-        let h = image.size.height * scale
-        return CGRect(x: (container.width - w) / 2, y: (container.height - h) / 2, width: w, height: h)
+        let w = round(image.size.width * scale)
+        let h = round(image.size.height * scale)
+        return CGRect(
+            x: floor((container.width - w) / 2),
+            y: floor((container.height - h) / 2),
+            width: w,
+            height: h
+        )
     }
 
     private func normalize(_ pt: CGPoint, in rect: CGRect) -> CGPoint {

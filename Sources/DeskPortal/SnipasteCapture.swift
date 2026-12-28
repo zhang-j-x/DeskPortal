@@ -77,6 +77,7 @@ enum DirectScreenCapturer {
             let scale = screen.backingScaleFactor
             config.showsCursor = false
             config.scalesToFit = false
+            config.captureResolution = .best
             config.pixelFormat = kCVPixelFormatType_32BGRA
 
             if let local = cropRectInScreenPoints {
@@ -396,10 +397,10 @@ private final class SnipasteOverlayView: NSView {
         guard let cropped = frozenImage.cropping(to: cropRect) else { return nil }
 
         let globalRect = NSRect(
-            x: screenFrame.minX + selectionRect.minX,
-            y: screenFrame.minY + selectionRect.minY,
-            width: selectionRect.width,
-            height: selectionRect.height
+            x: round(screenFrame.minX + selectionRect.minX),
+            y: round(screenFrame.minY + selectionRect.minY),
+            width: round(selectionRect.width),
+            height: round(selectionRect.height)
         )
         return DirectScreenCapturer.makeRetinaResult(from: cropped, screenRect: globalRect)
     }
