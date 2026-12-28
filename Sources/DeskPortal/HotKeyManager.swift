@@ -630,15 +630,50 @@ final class ScreenCaptureManager {
         )
     }
 
-    // MARK: - Option + A Snipaste-Style Frozen-Screen Instant Capture
+    // MARK: - Option + A Snipaste-Style Frozen-Screen Interactive Capture
 
     func triggerInteractiveCapture() {
         if isDraggingCapture {
             cancelDragCapture()
         }
-        SnipasteOverlayController.shared.startInteractiveCapture { [weak self] captured in
-            self?.deliverCaptured(captured, shouldPin: true)
-        }
+        SnipasteOverlayController.shared.startInteractiveCapture(
+            onPin: { [weak self] captured in
+                self?.deliverCaptured(captured, shouldPin: true)
+            },
+            onCopy: { [weak self] captured in
+                self?.deliverCaptured(captured, shouldPin: false)
+            },
+            onOCR: { captured in
+                OCRService.recognizeText(from: captured.image) { result in
+                    Task { @MainActor in
+                        if case .success(let text) = result {
+                            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmed.isEmpty {
+                                let pb = NSPasteboard.general
+                                pb.clearContents()
+                                pb.setString(trimmed, forType: .string)
+                                ClipboardStore.shared.addText(trimmed, silentIfDuplicate: true)
+                            }
+                        }
+                    }
+                }
+            },
+            onSave: { captured in
+                guard let pngData = captured.pngData ?? captured.image.tiffRepresentation.flatMap({ NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }) else {
+                    return
+                }
+                let f = DateFormatter()
+                f.dateFormat = "yyyyMMdd-HHmmss"
+                let panel = NSSavePanel()
+                panel.nameFieldStringValue = "Screenshot-\(f.string(from: Date())).png"
+                panel.canCreateDirectories = true
+                panel.prompt = L10n.shared.t("保存截图", "Save Screenshot")
+                NSApp.activate(ignoringOtherApps: true)
+                if panel.runModal() == .OK, let url = panel.url {
+                    try? pngData.write(to: url)
+                }
+            }
+        )
     }
 
     /// Directly writes lossless Retina PNG to pasteboard + ClipboardStore and pins in-place with edit bar visible.
