@@ -3,14 +3,41 @@ import Carbon
 import AppKit
 import QuartzCore
 
-final class GlobalHotKeyManager {
+@MainActor
+final class GlobalHotKeyManager: ObservableObject {
     static let shared = GlobalHotKeyManager()
+
+    private let quickPeekKey = "DeskPortal.HotKey.QuickPeek.v1"
+    private let captureKey = "DeskPortal.HotKey.Capture.v1"
+
+    @Published private(set) var quickPeekBinding: HotKeyBinding?
+    @Published private(set) var captureBinding: HotKeyBinding?
 
     private var hotKeyRefs: [UInt32: EventHotKeyRef] = [:]
     private var handlers: [UInt32: () -> Void] = [:]
     private var eventHandlerRef: EventHandlerRef?
 
-    private init() {}
+    private init() {
+        self.quickPeekBinding = Self.loadBinding(forKey: quickPeekKey, defaultValue: .defaultQuickPeek)
+        self.captureBinding = Self.loadBinding(forKey: captureKey, defaultValue: .defaultCapture)
+    }
+
+    private static func loadBinding(forKey key: String, defaultValue: HotKeyBinding) -> HotKeyBinding? {
+        guard let data = UserDefaults.standard.data(forKey: key) else {
+            return defaultValue
+        }
+        // Empty data encodes explicit "disabled"
+        if data.isEmpty { return nil }
+        return (try? JSONDecoder().decode(HotKeyBinding.self, from: data)) ?? defaultValue
+    }
+
+    private static func saveBinding(_ binding: HotKeyBinding?, forKey key: String) {
+        if let binding, let data = try? JSONEncoder().encode(binding) {
+            UserDefaults.standard.set(data, forKey: key)
+        } else {
+            UserDefaults.standard.set(Data(), forKey: key)
+        }
+    }
 
     private func ensureEventHandlerInstalled() {
         guard eventHandlerRef == nil else { return }
@@ -32,7 +59,7 @@ final class GlobalHotKeyManager {
             )
             if status == noErr {
                 let id = hotKeyID.id
-                DispatchQueue.main.async {
+                Task { @MainActor in
                     GlobalHotKeyManager.shared.handlers[id]?()
                 }
             }
@@ -50,10 +77,7 @@ final class GlobalHotKeyManager {
 
     func register(id: UInt32, keyCode: UInt32, modifiers: UInt32, onTrigger: @escaping () -> Void) {
         ensureEventHandlerInstalled()
-        if let existing = hotKeyRefs[id] {
-            UnregisterEventHotKey(existing)
-            hotKeyRefs.removeValue(forKey: id)
-        }
+        unregister(id: id)
         handlers[id] = onTrigger
         let hotKeyID = EventHotKeyID(signature: OSType(0x44504F52), id: id)
         var ref: EventHotKeyRef?
@@ -63,14 +87,53 @@ final class GlobalHotKeyManager {
         }
     }
 
-    /// Option + D -> Quick peek DeskPortal
-    func registerOptionD(onTrigger: @escaping () -> Void) {
-        register(id: 1, keyCode: UInt32(kVK_ANSI_D), modifiers: UInt32(optionKey), onTrigger: onTrigger)
+    func unregister(id: UInt32) {
+        if let existing = hotKeyRefs.removeValue(forKey: id) {
+            UnregisterEventHotKey(existing)
+        }
     }
 
-    /// Option + A -> Interactive system region screenshot
+    /// Register configured Quick Peek shortcut (default Option + D)
+    func registerOptionD(onTrigger: @escaping () -> Void) {
+        handlers[1] = onTrigger
+        if let b = quickPeekBinding {
+            register(id: 1, keyCode: b.keyCode, modifiers: b.carbonModifiers, onTrigger: onTrigger)
+        } else {
+            unregister(id: 1)
+        }
+    }
+
+    /// Register configured Freeze-Screen Capture shortcut (default Option + A)
     func registerOptionA(onTrigger: @escaping () -> Void) {
-        register(id: 2, keyCode: UInt32(kVK_ANSI_A), modifiers: UInt32(optionKey), onTrigger: onTrigger)
+        handlers[2] = onTrigger
+        if let b = captureBinding {
+            register(id: 2, keyCode: b.keyCode, modifiers: b.carbonModifiers, onTrigger: onTrigger)
+        } else {
+            unregister(id: 2)
+        }
+    }
+
+    func setQuickPeekBinding(_ binding: HotKeyBinding?) {
+        quickPeekBinding = binding
+        Self.saveBinding(binding, forKey: quickPeekKey)
+        if let handler = handlers[1] {
+            registerOptionD(onTrigger: handler)
+        }
+        NotificationCenter.default.post(name: .deskPortalHotKeysChanged, object: nil)
+    }
+
+    func setCaptureBinding(_ binding: HotKeyBinding?) {
+        captureBinding = binding
+        Self.saveBinding(binding, forKey: captureKey)
+        if let handler = handlers[2] {
+            registerOptionA(onTrigger: handler)
+        }
+        NotificationCenter.default.post(name: .deskPortalHotKeysChanged, object: nil)
+    }
+
+    func resetToDefaults() {
+        setQuickPeekBinding(.defaultQuickPeek)
+        setCaptureBinding(.defaultCapture)
     }
 
     func unregisterAll() {
@@ -357,6 +420,13 @@ final class ScreenCaptureManager {
             if let tap = eventTap {
                 CGEvent.tapEnable(tap: tap, enable: true)
             }
+            // P0 fix: never leave isTapInterceptingDrag stuck true if mouseUp happened while tap was disabled
+            if isTapInterceptingDrag {
+                isTapInterceptingDrag = false
+                DispatchQueue.main.async { [weak self] in
+                    self?.cancelDragCapture()
+                }
+            }
             return Unmanaged.passUnretained(event)
         }
 
@@ -418,7 +488,12 @@ final class ScreenCaptureManager {
     // MARK: - Single-Drag Option + Left Click Capture
 
     private func beginDragCapture(at startPoint: NSPoint, drivenByEventTap: Bool) {
-        guard !isDraggingCapture, !isCapturing, !SnipasteOverlayController.shared.isActive else { return }
+        guard !isDraggingCapture, !isCapturing, !SnipasteOverlayController.shared.isActive else {
+            if drivenByEventTap {
+                isTapInterceptingDrag = false
+            }
+            return
+        }
         isDraggingCapture = true
         dragStartScreenPoint = startPoint
 
@@ -558,6 +633,9 @@ final class ScreenCaptureManager {
     // MARK: - Option + A Snipaste-Style Frozen-Screen Instant Capture
 
     func triggerInteractiveCapture() {
+        if isDraggingCapture {
+            cancelDragCapture()
+        }
         SnipasteOverlayController.shared.startInteractiveCapture { [weak self] captured in
             self?.deliverCaptured(captured, shouldPin: true)
         }
@@ -592,11 +670,7 @@ final class ScreenCaptureManager {
                         p.writeObjects([captured.image])
                     }
                 },
-                onRequestSave: {
-                    if let latest = ClipboardStore.shared.entries.first, latest.kind == .image {
-                        PortalWindowManager.shared.saveClipboardImageQuickly(latest)
-                    }
-                }
+                onRequestSave: nil
             )
         }
     }

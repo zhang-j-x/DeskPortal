@@ -152,10 +152,13 @@ final class ClipboardStore: ObservableObject {
 
     func addImage(_ image: NSImage, silentIfDuplicate: Bool = false) {
         lastChangeCount = NSPasteboard.general.changeCount
-        if let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
-           let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) {
-            saveImageDataAsync(png, isAlreadyPNG: true, silentIfDuplicate: silentIfDuplicate)
-            return
+        if let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            let rep = NSBitmapImageRep(cgImage: cg)
+            rep.size = image.size
+            if let png = rep.representation(using: .png, properties: [:]) {
+                saveImageDataAsync(png, isAlreadyPNG: true, silentIfDuplicate: silentIfDuplicate)
+                return
+            }
         }
         guard let tiff = image.tiffRepresentation else { return }
         saveImageDataAsync(tiff, isAlreadyPNG: false, silentIfDuplicate: silentIfDuplicate)
@@ -249,7 +252,11 @@ final class ClipboardStore: ObservableObject {
                 showStatus(L10n.shared.t("已复制到剪贴板", "Copied to clipboard"))
             }
         case .image:
-            if let img = loadImage(for: entry) {
+            if let url = imageURL(for: entry), let pngData = try? Data(contentsOf: url) {
+                pb.setData(pngData, forType: .png)
+                lastChangeCount = pb.changeCount
+                showStatus(L10n.shared.t("已复制图片到剪贴板", "Image copied"))
+            } else if let img = loadImage(for: entry) {
                 pb.writeObjects([img])
                 lastChangeCount = pb.changeCount
                 showStatus(L10n.shared.t("已复制图片到剪贴板", "Image copied"))

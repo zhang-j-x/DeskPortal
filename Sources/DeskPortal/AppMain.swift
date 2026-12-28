@@ -35,24 +35,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
 
-        // Option + D: quick peek / dismiss desktop panel
+        NotificationCenter.default.addObserver(
+            forName: .deskPortalHotKeysChanged,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor in
+                self?.rebuildMenu()
+            }
+        }
+
+        // Quick peek / dismiss desktop panel (default Option + D)
         GlobalHotKeyManager.shared.registerOptionD {
             Task { @MainActor in
                 PortalWindowManager.shared.toggleQuickPeek()
             }
         }
 
-        // Option + A: interactive region screenshot
+        // Snipaste-style freeze-screen screenshot (default Option + A)
         GlobalHotKeyManager.shared.registerOptionA {
             Task { @MainActor in
                 ScreenCaptureManager.shared.triggerInteractiveCapture()
             }
         }
 
-        // Initialize Option + Left Click capture monitor (prompt accessibility once if enabled)
+        // Touch shared singleton once to initialize Option + Left-Drag monitor (avoid duplicate updateMouseMonitor)
         if ScreenCaptureManager.shared.isOptionLeftClickEnabled {
             _ = ScreenCaptureManager.shared.checkAccessibilityPermission(prompt: false)
-            ScreenCaptureManager.shared.updateMouseMonitor()
         }
     }
 
@@ -100,12 +109,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func rebuildMenu() {
         let t = L10n.shared.t
         let menu = NSMenu()
-        menu.addItem(NSMenuItem(title: t("框选截屏 (⌥A 或 ⌥+左键)", "Capture Region (⌥A / ⌥+Drag)"), action: #selector(startCapture), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: t("一键呼出 / 退回底层 (⌥D)", "Quick Peek / Dismiss (⌥D)"), action: #selector(toggleQuickPeek), keyEquivalent: ""))
+        let capKey = GlobalHotKeyManager.shared.captureBinding?.displayString ?? t("未设置", "Off")
+        let peekKey = GlobalHotKeyManager.shared.quickPeekBinding?.displayString ?? t("未设置", "Off")
+        menu.addItem(NSMenuItem(title: t("冻屏框选截屏 (\(capKey))", "Freeze & Capture (\(capKey))"), action: #selector(startCapture), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: t("一键呼出 / 退回底层 (\(peekKey))", "Quick Peek / Dismiss (\(peekKey))"), action: #selector(toggleQuickPeek), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: t("显示 / 隐藏所有映射区", "Show / Hide All Portals"), action: #selector(toggleAll), keyEquivalent: "h"))
         menu.addItem(NSMenuItem(title: t("新建桌面映射区", "New Desktop Portal"), action: #selector(newPortal), keyEquivalent: "n"))
         menu.addItem(NSMenuItem(title: t("刷新所有目录", "Reload All Folders"), action: #selector(reloadAll), keyEquivalent: "r"))
         menu.addItem(NSMenuItem.separator())
+
+        menu.addItem(NSMenuItem(title: t("快捷键设置…", "Shortcut Settings…"), action: #selector(openShortcutSettings), keyEquivalent: ","))
 
         let optClickItem = NSMenuItem(title: t("启用 Option + 左键拖拽截屏", "Option + Left-Drag Screenshot"), action: #selector(toggleOptionClickCapture), keyEquivalent: "")
         optClickItem.state = ScreenCaptureManager.shared.isOptionLeftClickEnabled ? .on : .off
@@ -165,6 +178,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func startCapture() {
         ScreenCaptureManager.shared.triggerInteractiveCapture()
+    }
+
+    @objc private func openShortcutSettings() {
+        ShortcutSettingsWindowController.shared.show()
     }
 
     @objc private func toggleQuickPeek() {

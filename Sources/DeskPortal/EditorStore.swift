@@ -306,8 +306,25 @@ final class EditorStore: ObservableObject {
             return nil
         }
 
-        guard let data = try? Data(contentsOf: resolvedURL),
-              let content = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
+        guard let data = try? Data(contentsOf: resolvedURL) else {
+            showStatus(L10n.shared.t("无法读取「\(resolvedURL.lastPathComponent)」", "Cannot read \"\(resolvedURL.lastPathComponent)\""))
+            return nil
+        }
+
+        // P0 binary guard: reject files with NUL bytes in the first 8KB unless valid UTF-16 BOM
+        let hasUTF16BOM = data.count >= 2 && (
+            (data[0] == 0xFF && data[1] == 0xFE) ||
+            (data[0] == 0xFE && data[1] == 0xFF)
+        )
+        if !hasUTF16BOM && data.prefix(8192).contains(0) {
+            showStatus(L10n.shared.t("「\(resolvedURL.lastPathComponent)」是二进制文件，不支持作为文本编辑", "\"\(resolvedURL.lastPathComponent)\" is a binary file"))
+            return nil
+        }
+
+        let gb18030 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+        guard let content = String(data: data, encoding: .utf8)
+            ?? (hasUTF16BOM ? String(data: data, encoding: .utf16) : nil)
+            ?? String(data: data, encoding: gb18030) else {
             showStatus(L10n.shared.t("无法作为文本读取「\(resolvedURL.lastPathComponent)」", "Cannot read \"\(resolvedURL.lastPathComponent)\" as text"))
             return nil
         }
@@ -315,13 +332,14 @@ final class EditorStore: ObservableObject {
         let mtime = (try? fm.attributesOfItem(atPath: resolvedURL.path)[.modificationDate] as? Date)?.timeIntervalSince1970
 
         if let idx = notes.firstIndex(where: { $0.linkedFilePath == resolvedURL.path }) {
-            notes[idx].content = content
-            notes[idx].linkedFileMtime = mtime
-            notes[idx].updatedAt = Date()
+            // P1 fix: do not silently overwrite unsaved local edits when re-opening an already-open tab
             activeNoteID = notes[idx].id
-            dirtyNoteIDs.insert(notes[idx].id)
-            persistAsync()
-            showStatus(L10n.shared.t("已重新载入「\(resolvedURL.lastPathComponent)」", "Reloaded \"\(resolvedURL.lastPathComponent)\""))
+            if notes[idx].content == content {
+                notes[idx].linkedFileMtime = mtime
+                showStatus(L10n.shared.t("已切换到「\(notes[idx].title)」", "Switched to \"\(notes[idx].title)\""))
+            } else {
+                showStatus(L10n.shared.t("已切换到「\(notes[idx].title)」（保留当前未保存修改）", "Switched to \"\(notes[idx].title)\" (unsaved edits preserved)"))
+            }
             return notes[idx]
         }
 

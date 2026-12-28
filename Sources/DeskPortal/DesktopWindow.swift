@@ -654,9 +654,11 @@ final class ZoomableImagePanel: NSPanel {
         if newW > 1800 { newW = 1800; newH = newW / max(aspect, 0.2) }
         if newH > 1200 { newH = 1200; newW = newH * aspect }
 
-        let newX = current.midX - newW / 2
-        let newY = current.midY - newH / 2
-        self.setFrame(NSRect(x: newX, y: newY, width: newW, height: newH), display: true)
+        let finalW = round(newW)
+        let finalH = round(newH)
+        let newX = round(current.midX - finalW / 2)
+        let newY = round(current.midY - finalH / 2)
+        self.setFrame(NSRect(x: newX, y: newY, width: finalW, height: finalH), display: true)
     }
 }
 
@@ -918,7 +920,7 @@ private struct ImagePreviewContentView: View {
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
-                            guard activeTool != .none, fitted.width > 1, fitted.height > 1 else { return }
+                            guard activeTool != .none, pendingTextNormPoint == nil, fitted.width > 1, fitted.height > 1 else { return }
                             switch activeTool {
                             case .rect, .ellipse, .arrow, .mosaic:
                                 let dx = value.location.x - value.startLocation.x
@@ -965,6 +967,9 @@ private struct ImagePreviewContentView: View {
                         }
                         .onEnded { value in
                             guard activeTool != .none, fitted.width > 1, fitted.height > 1 else { return }
+                            if pendingTextNormPoint != nil && activeTool != .text {
+                                return
+                            }
                             switch activeTool {
                             case .rect, .ellipse, .arrow, .mosaic, .pen, .highlighter:
                                 if let draft = draftAnnotation {
@@ -1024,10 +1029,11 @@ private struct ImagePreviewContentView: View {
                             // Annotation tools
                             ForEach(AnnotationTool.allCases) { tool in
                                 Button {
-                                    if pendingTextNormPoint != nil && tool != .text {
+                                    let nextTool: AnnotationTool = (activeTool == tool && tool != .none) ? .none : tool
+                                    if pendingTextNormPoint != nil && nextTool != .text {
                                         commitPendingText()
                                     }
-                                    activeTool = (activeTool == tool && tool != .none) ? .none : tool
+                                    activeTool = nextTool
                                     onToggleMovable(activeTool == .none)
                                 } label: {
                                     Image(systemName: tool.iconName)
@@ -1385,14 +1391,16 @@ private struct ImagePreviewContentView: View {
         let p1 = CGPoint(x: rect.minX + ann.start.x * rect.width, y: rect.minY + ann.start.y * rect.height)
         let p2 = CGPoint(x: rect.minX + ann.end.x * rect.width, y: rect.minY + ann.end.y * rect.height)
         let box = CGRect(x: min(p1.x, p2.x), y: min(p1.y, p2.y), width: abs(p2.x - p1.x), height: abs(p2.y - p1.y))
-        let strokeW = ann.strokeSize.rawValue
+        // Scale annotation metrics proportionally to image zoom so live preview matches export 1:1
+        let displayScale = rect.width / max(image.size.width, 1)
+        let strokeW = ann.strokeSize.rawValue * displayScale
         let color = ann.color.swiftUIColor
 
         switch ann.tool {
         case .none:
             break
         case .rect:
-            ctx.stroke(Path(roundedRect: box, cornerRadius: 3), with: .color(color), lineWidth: strokeW)
+            ctx.stroke(Path(roundedRect: box, cornerRadius: 3.5 * displayScale), with: .color(color), lineWidth: strokeW)
         case .ellipse:
             ctx.stroke(Path(ellipseIn: box), with: .color(color), lineWidth: strokeW)
         case .pen, .highlighter:
@@ -1407,7 +1415,7 @@ private struct ImagePreviewContentView: View {
             let drawColor = ann.tool == .highlighter ? color.opacity(0.38) : color
             ctx.stroke(path, with: .color(drawColor), style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
         case .mosaic:
-            let block: CGFloat = max(8, strokeW * 3.0)
+            let block: CGFloat = max(4, max(8, ann.strokeSize.rawValue * 3.0) * displayScale)
             var y = box.minY
             var row = 0
             while y < box.maxY {
@@ -1416,7 +1424,7 @@ private struct ImagePreviewContentView: View {
                 while x < box.maxX {
                     let cell = CGRect(x: x, y: y, width: min(block, box.maxX - x), height: min(block, box.maxY - y))
                     let shade: Double = ((row + col) % 2 == 0) ? 0.22 : 0.38
-                    ctx.fill(Path(cell), with: .color(Color(white: shade, opacity: 0.96)))
+                    ctx.fill(Path(cell), with: .color(Color(white: shade, opacity: 0.98)))
                     x += block
                     col += 1
                 }
@@ -1430,12 +1438,11 @@ private struct ImagePreviewContentView: View {
             guard len > 2 else { return }
             switch ann.arrowStyle {
             case .filled:
-                // Snipaste classic tapered filled arrow
                 let ux = dx / len
                 let uy = dy / len
                 let px = -uy
                 let py = ux
-                let headLen = min(len * 0.45, max(14, strokeW * 4.2))
+                let headLen = min(len * 0.45, max(14 * displayScale, strokeW * 4.2))
                 let headHalfW = headLen * 0.42
                 let neckHalfW = strokeW * 0.58
                 let tailHalfW = strokeW * 0.24
@@ -1458,7 +1465,7 @@ private struct ImagePreviewContentView: View {
                 ctx.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: strokeW, lineCap: .round))
 
                 let angle = atan2(dy, dx)
-                let headLen = max(12, strokeW * 3.6)
+                let headLen = max(12 * displayScale, strokeW * 3.6)
                 let a1 = angle + .pi * 0.82
                 let a2 = angle - .pi * 0.82
                 var head = Path()
@@ -1469,11 +1476,11 @@ private struct ImagePreviewContentView: View {
                 ctx.stroke(head, with: .color(color), style: StrokeStyle(lineWidth: strokeW, lineCap: .round))
             }
         case .step:
-            let radius = ann.strokeSize.stepRadius
+            let radius = ann.strokeSize.stepRadius * displayScale
             let circleRect = CGRect(x: p1.x - radius, y: p1.y - radius, width: radius * 2, height: radius * 2)
             let circlePath = Path(ellipseIn: circleRect)
             ctx.fill(circlePath, with: .color(color))
-            ctx.stroke(circlePath, with: .color(ann.color.isLight ? .black.opacity(0.65) : .white), lineWidth: 1.8)
+            ctx.stroke(circlePath, with: .color(ann.color.isLight ? .black.opacity(0.65) : .white), lineWidth: 1.8 * displayScale)
             let numText = Text("\(ann.stepNumber)")
                 .font(.system(size: ann.stepNumber >= 10 ? radius * 0.88 : radius * 1.04, weight: .bold))
                 .foregroundColor(ann.color.isLight ? .black : .white)
@@ -1482,15 +1489,16 @@ private struct ImagePreviewContentView: View {
             guard !ann.text.isEmpty else { return }
             let resolved = ctx.resolve(
                 Text(ann.text)
-                    .font(.system(size: ann.strokeSize.fontSize, weight: .bold))
+                    .font(.system(size: ann.strokeSize.fontSize * displayScale, weight: .bold))
                     .foregroundColor(color)
             )
-            let textSize = resolved.measure(in: CGSize(width: max(rect.width * 0.78, 160), height: 240))
-            let drawX = min(max(p1.x - textSize.width / 2, rect.minX + 4), max(rect.minX + 4, rect.maxX - textSize.width - 4))
-            let drawY = min(max(p1.y - textSize.height / 2, rect.minY + 4), max(rect.minY + 4, rect.maxY - textSize.height - 4))
+            let textSize = resolved.measure(in: CGSize(width: max(rect.width * 0.78, 160 * displayScale), height: 240 * displayScale))
+            let pad = 6 * displayScale
+            let drawX = min(max(p1.x - textSize.width / 2, rect.minX + pad), max(rect.minX + pad, rect.maxX - textSize.width - pad))
+            let drawY = min(max(p1.y - textSize.height / 2, rect.minY + pad), max(rect.minY + pad, rect.maxY - textSize.height - pad))
             let drawRect = CGRect(x: drawX, y: drawY, width: textSize.width, height: textSize.height)
             ctx.drawLayer { layerCtx in
-                layerCtx.addFilter(.shadow(color: .black.opacity(0.30), radius: 1.2, x: 0, y: 0.8))
+                layerCtx.addFilter(.shadow(color: .black.opacity(0.30), radius: 1.5 * displayScale, x: 0, y: 1.0 * displayScale))
                 layerCtx.draw(resolved, in: drawRect)
             }
         }

@@ -40,7 +40,9 @@ enum DirectScreenCapturer {
 
         if #available(macOS 14.0, *) {
             let center = NSPoint(x: cocoaRect.midX, y: cocoaRect.midY)
-            if let screen = NSScreen.screens.first(where: { NSMouseInRect(center, $0.frame, false) }) ?? NSScreen.main {
+            // Only use single-display ScreenCaptureKit when the entire selection stays inside one display;
+            // cross-monitor selections fall back to captureViaTempFile which supports multi-display rects.
+            if let screen = NSScreen.screens.first(where: { $0.frame.contains(cocoaRect) }) {
                 let localInScreen = NSRect(
                     x: cocoaRect.minX - screen.frame.minX,
                     y: cocoaRect.minY - screen.frame.minY,
@@ -51,6 +53,7 @@ enum DirectScreenCapturer {
                     return makeRetinaResult(from: cg, screenRect: cocoaRect)
                 }
             }
+            _ = center
         }
 
         if let cg = await captureViaTempFile(cocoaRect: cocoaRect) {
@@ -407,13 +410,13 @@ private final class SnipasteOverlayView: NSView {
 }
 
 @MainActor
-final class SnipasteOverlayController {
+final class SnipasteOverlayController: NSObject, NSWindowDelegate {
     static let shared = SnipasteOverlayController()
 
     private var overlayWindow: SnipasteOverlayWindow?
     private var isLaunching: Bool = false
 
-    private init() {}
+    private override init() { super.init() }
 
     var isActive: Bool {
         overlayWindow != nil || isLaunching
@@ -447,9 +450,15 @@ final class SnipasteOverlayController {
     }
 
     func dismiss() {
+        overlayWindow?.delegate = nil
         overlayWindow?.orderOut(nil)
         overlayWindow?.contentView = nil
         overlayWindow = nil
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        // Auto-dismiss if a system alert or Cmd+Tab steals focus so fullscreen overlay never gets stuck
+        dismiss()
     }
 
     private func presentOverlay(
@@ -470,6 +479,7 @@ final class SnipasteOverlayController {
         win.level = .screenSaver
         win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         win.isReleasedWhenClosed = false
+        win.delegate = self
 
         let view = SnipasteOverlayView(
             frame: NSRect(origin: .zero, size: screen.frame.size),

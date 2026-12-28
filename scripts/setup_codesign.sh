@@ -34,26 +34,29 @@ openssl req -x509 -newkey rsa:2048 -nodes \
     -days 3650 \
     -config "${TMP_DIR}/cert.cfg" 2>/dev/null
 
-P12_PASS="deskportal-local-dev"
+P12_PASS="$(openssl rand -hex 16)"
+PASS_FILE="${TMP_DIR}/p12.pass"
+printf '%s' "${P12_PASS}" > "${PASS_FILE}"
+chmod 600 "${PASS_FILE}"
+
 if openssl pkcs12 -export -legacy \
     -inkey "${TMP_DIR}/key.pem" \
     -in "${TMP_DIR}/cert.pem" \
     -out "${TMP_DIR}/cert.p12" \
-    -passout "pass:${P12_PASS}" 2>/dev/null; then
+    -passout "file:${PASS_FILE}" 2>/dev/null; then
     :
 else
     openssl pkcs12 -export \
         -inkey "${TMP_DIR}/key.pem" \
         -in "${TMP_DIR}/cert.pem" \
         -out "${TMP_DIR}/cert.p12" \
-        -passout "pass:${P12_PASS}" 2>/dev/null
+        -passout "file:${PASS_FILE}" 2>/dev/null
 fi
 
 security import "${TMP_DIR}/cert.p12" \
     -k "${KEYCHAIN}" \
     -P "${P12_PASS}" \
-    -T /usr/bin/codesign \
-    -T /usr/bin/security
+    -T /usr/bin/codesign
 
 echo "Imported certificate into login keychain."
 echo "Trusting certificate for code signing (macOS may prompt for your login password once)..."

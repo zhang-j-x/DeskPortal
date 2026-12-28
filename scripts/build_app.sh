@@ -62,21 +62,26 @@ elif security find-identity -v -p codesigning 2>/dev/null | grep -Fq '"DeskPorta
     SIGN_ID="DeskPortal Local Dev"
 else
     SIGN_ID="-"
+    echo "Warning: using ad-hoc signing ('-'); run ./scripts/setup_codesign.sh once to persist macOS permissions across rebuilds."
 fi
 
 echo "Signing ${APP_NAME}.app with identity: ${SIGN_ID}"
 codesign --force --deep --sign "${SIGN_ID}" "${APP_BUNDLE}"
+codesign --verify --deep --strict "${APP_BUNDLE}"
 
 echo "Built successfully: ${APP_BUNDLE}"
 
 if [ "${1:-}" = "--install" ]; then
     echo "Installing to /Applications/${APP_NAME}.app..."
     pkill -x "${APP_NAME}" || true
-    sleep 0.4
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        pgrep -x "${APP_NAME}" >/dev/null 2>&1 || break
+        sleep 0.15
+    done
     rm -rf "/Applications/${APP_NAME}.app"
-    cp -R "${APP_BUNDLE}" "/Applications/${APP_NAME}.app"
+    ditto "${APP_BUNDLE}" "/Applications/${APP_NAME}.app"
     touch "/Applications/${APP_NAME}.app"
-    sleep 0.4
+    sleep 0.3
     open "/Applications/${APP_NAME}.app"
     echo "Installed and launched /Applications/${APP_NAME}.app"
 fi
