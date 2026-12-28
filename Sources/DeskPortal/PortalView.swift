@@ -372,38 +372,36 @@ struct PortalView: View {
                 }
 
                 Menu {
-                    if store.activeMode == .files {
-                        Button(l10n.t("在 Finder 中打开", "Open in Finder")) {
-                            store.openCurrentInFinder()
-                        }
-                        Button(l10n.t("复制当前目录路径", "Copy Folder Path")) {
-                            store.copyPath(store.currentURL)
-                        }
-                        Button(l10n.t("粘贴剪贴板到此目录 (⌘V)", "Paste Clipboard Here (⌘V)")) {
-                            store.pasteFromClipboard()
-                        }
-                        Menu(l10n.t("目录设置", "Folder Options")) {
-                            Toggle(l10n.t("文件夹置顶", "Folders First"), isOn: Binding(
-                                get: { store.config.foldersFirst },
-                                set: { val in store.updateConfig { $0.foldersFirst = val } }
-                            ))
-                            Toggle(l10n.t("显示隐藏文件", "Show Hidden Files"), isOn: Binding(
-                                get: { store.config.showHiddenFiles },
-                                set: { val in
-                                    store.updateConfig { $0.showHiddenFiles = val }
-                                    store.reloadFiles()
-                                }
-                            ))
-                            Divider()
-                            Button(l10n.t("切换工作区根目录…", "Change Workspace Root…")) {
-                                store.chooseRootFolderPanel()
-                            }
-                            Button(l10n.t("整理根目录散落文件到 default", "Move Loose Root Files to default")) {
-                                store.moveRootLooseItemsToDefault()
-                            }
-                        }
-                        Divider()
+                    Button(l10n.t("在 Finder 中打开当前目录", "Open Current Folder in Finder")) {
+                        store.openCurrentInFinder()
                     }
+                    Button(l10n.t("复制当前目录路径", "Copy Folder Path")) {
+                        store.copyPath(store.currentURL)
+                    }
+                    Button(l10n.t("粘贴剪贴板到此目录 (⌘V)", "Paste Clipboard Here (⌘V)")) {
+                        store.pasteFromClipboard()
+                    }
+                    Menu(l10n.t("目录设置", "Folder Options")) {
+                        Toggle(l10n.t("文件夹置顶", "Folders First"), isOn: Binding(
+                            get: { store.config.foldersFirst },
+                            set: { val in store.updateConfig { $0.foldersFirst = val } }
+                        ))
+                        Toggle(l10n.t("显示隐藏文件", "Show Hidden Files"), isOn: Binding(
+                            get: { store.config.showHiddenFiles },
+                            set: { val in
+                                store.updateConfig { $0.showHiddenFiles = val }
+                                store.reloadFiles()
+                            }
+                        ))
+                        Divider()
+                        Button(l10n.t("切换工作区根目录…", "Change Workspace Root…")) {
+                            store.chooseRootFolderPanel()
+                        }
+                        Button(l10n.t("整理根目录散落文件到 default", "Move Loose Root Files to default")) {
+                            store.moveRootLooseItemsToDefault()
+                        }
+                    }
+                    Divider()
 
                     Menu(l10n.t("外观与语言", "Appearance & Language")) {
                         Menu(l10n.t("外观主题", "Theme")) {
