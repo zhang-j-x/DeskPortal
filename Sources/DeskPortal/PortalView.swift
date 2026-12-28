@@ -747,6 +747,10 @@ struct PortalView: View {
                 }
                 .scrollIndicators(.hidden)
 
+                ToolSquareButton(systemName: "folder", helpText: l10n.t("打开本地已有文件…", "Open Existing File…")) {
+                    editor.openFilePanel(initialDirectory: store.currentURL)
+                }
+
                 ToolSquareButton(systemName: "doc.on.clipboard", helpText: l10n.t("粘贴剪贴板自动新建文本文件 (Ctrl+V)", "Paste clipboard as new note (Ctrl+V)")) {
                     _ = editor.createNoteFromClipboard()
                 }
@@ -1703,6 +1707,13 @@ struct PortalView: View {
                 }
             }
         }
+        if !item.isDirectory && !item.isPackage && item.category != .image && item.category != .archive && item.category != .media {
+            Button(l10n.t("在文本编辑器中打开", "Open in Text Editor")) {
+                if editor.openDroppedFile(item.url) != nil {
+                    store.activeMode = .editor
+                }
+            }
+        }
         Button("快速预览 (Quick Look)") {
             store.quickLook(url: item.url)
         }
@@ -2091,9 +2102,11 @@ private struct EditorToolbarPill: View {
                 }
                 Text(title)
                     .font(.system(size: 11, weight: .medium))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             .foregroundStyle(isHighlighted ? .white : (isHovered ? .primary : .primary.opacity(0.85)))
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 7)
             .padding(.vertical, 4.5)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)

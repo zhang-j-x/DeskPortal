@@ -269,7 +269,25 @@ final class EditorStore: ObservableObject {
         showStatus(L10n.shared.t("已复制全文", "Copied text"))
     }
 
-    // MARK: - Open Dropped Text File & Safe Write-Back
+    // MARK: - Open Dropped / Selected Text File & Safe Write-Back
+
+    func openFilePanel(initialDirectory: URL? = nil) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.title = L10n.shared.t("打开本地文本/配置文件", "Open Local Text/Config File")
+        panel.prompt = L10n.shared.t("打开", "Open")
+        if let dir = initialDirectory {
+            panel.directoryURL = dir
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        if panel.runModal() == .OK {
+            for url in panel.urls {
+                _ = openDroppedFile(url)
+            }
+        }
+    }
 
     @discardableResult
     func openDroppedFile(_ url: URL) -> ScratchNote? {
