@@ -1,6 +1,7 @@
 import Foundation
 import Carbon
 import AppKit
+import QuartzCore
 
 final class GlobalHotKeyManager {
     static let shared = GlobalHotKeyManager()
@@ -85,9 +86,12 @@ final class GlobalHotKeyManager {
     }
 }
 
-// MARK: - Live Drag Selection Overlay View
+// MARK: - Live Drag Selection Overlay View (GPU CAShapeLayer, 120fps)
 
 private final class SelectionOverlayView: NSView {
+    private let dimLayer = CAShapeLayer()
+    private let borderLayer = CAShapeLayer()
+
     private let badgeLabel: NSTextField = {
         let tf = NSTextField(labelWithString: "")
         tf.font = NSFont.systemFont(ofSize: 11, weight: .semibold)
@@ -104,6 +108,18 @@ private final class SelectionOverlayView: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
+        wantsLayer = true
+        dimLayer.frame = bounds
+        dimLayer.fillRule = .evenOdd
+        dimLayer.fillColor = NSColor(calibratedWhite: 0, alpha: 0.24).cgColor
+        layer?.addSublayer(dimLayer)
+
+        borderLayer.frame = bounds
+        borderLayer.fillColor = nil
+        borderLayer.strokeColor = NSColor.systemBlue.cgColor
+        borderLayer.lineWidth = 1.8
+        layer?.addSublayer(borderLayer)
+
         addSubview(badgeLabel)
     }
 
@@ -113,9 +129,25 @@ private final class SelectionOverlayView: NSView {
 
     var selectionRect: NSRect = .zero {
         didSet {
+            updateLayers()
             updateBadge()
-            needsDisplay = true
         }
+    }
+
+    private func updateLayers() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if selectionRect.width > 1, selectionRect.height > 1 {
+            let dimPath = CGMutablePath()
+            dimPath.addRect(bounds)
+            dimPath.addRect(selectionRect)
+            dimLayer.path = dimPath
+            borderLayer.path = CGPath(rect: selectionRect.insetBy(dx: -0.5, dy: -0.5), transform: nil)
+        } else {
+            dimLayer.path = nil
+            borderLayer.path = nil
+        }
+        CATransaction.commit()
     }
 
     private func updateBadge() {
@@ -138,26 +170,6 @@ private final class SelectionOverlayView: NSView {
         }
         badgeLabel.frame = NSRect(x: badgeX, y: badgeY, width: badgeW, height: badgeH)
         badgeLabel.isHidden = false
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.clear.setFill()
-        bounds.fill()
-
-        guard selectionRect.width > 1, selectionRect.height > 1 else { return }
-
-        // Dim outside area subtly so selection stands out
-        let dimPath = NSBezierPath(rect: bounds)
-        dimPath.append(NSBezierPath(rect: selectionRect))
-        dimPath.windingRule = .evenOdd
-        NSColor(calibratedWhite: 0, alpha: 0.24).setFill()
-        dimPath.fill()
-
-        // Crisp selection border
-        let border = NSBezierPath(rect: selectionRect.insetBy(dx: -0.5, dy: -0.5))
-        NSColor.systemBlue.setStroke()
-        border.lineWidth = 1.8
-        border.stroke()
     }
 }
 
@@ -345,7 +357,7 @@ final class ScreenCaptureManager {
 
         switch type {
         case .leftMouseDown:
-            guard !isTapInterceptingDrag, !isCapturing else {
+            guard !isTapInterceptingDrag, !isCapturing, !SnipasteOverlayController.shared.isActive else {
                 return Unmanaged.passUnretained(event)
             }
             let relevantMask: CGEventFlags = [.maskShift, .maskControl, .maskAlternate, .maskCommand]
@@ -491,20 +503,18 @@ final class ScreenCaptureManager {
 
         // Ignore tiny accidental clicks (< 8x8 px)
         guard cocoaRect.width >= 8, cocoaRect.height >= 8 else { return }
+        guard !isCapturing else { return }
+        isCapturing = true
 
-        // Convert Cocoa global screen coordinates (origin bottom-left of primary screen)
-        // to CoreGraphics coordinates (origin top-left of primary screen) for screencapture -R
-        let primaryHeight = NSScreen.screens.first(where: { $0.frame.origin == .zero })?.frame.height
-            ?? NSScreen.main?.frame.height
-            ?? 900
-        let cgX = Int(round(cocoaRect.minX))
-        let cgY = Int(round(primaryHeight - cocoaRect.maxY))
-        let cgW = Int(round(cocoaRect.width))
-        let cgH = Int(round(cocoaRect.height))
-
-        // Wait one brief frame so overlay disappears completely before capture
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) { [weak self] in
-            self?.runScreenCapture(arguments: ["-x", "-c", "-R", "\(cgX),\(cgY),\(cgW),\(cgH)"])
+        // Wait one brief frame so overlay disappears completely before capturing
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 35_000_000)
+            guard let self else { return }
+            let image = await DirectScreenCapturer.captureRegion(cocoaRect: cocoaRect)
+            self.isCapturing = false
+            if let img = image {
+                self.deliverCapturedImage(img, shouldPin: self.autoPinAfterCapture)
+            }
         }
     }
 
@@ -540,58 +550,74 @@ final class ScreenCaptureManager {
         )
     }
 
-    // MARK: - Option + A System Interactive Capture
+    // MARK: - Option + A Snipaste-Style Frozen-Screen Capture
 
     func triggerInteractiveCapture() {
-        runScreenCapture(arguments: ["-i", "-x", "-c"])
-    }
-
-    private func runScreenCapture(arguments: [String]) {
-        guard !isCapturing else { return }
-        isCapturing = true
-
-        let beforeChangeCount = NSPasteboard.general.changeCount
-
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-            process.arguments = arguments
-            do {
-                try process.run()
-                process.waitUntilExit()
-            } catch {
-                // Ignore launch error
-            }
-
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                self.isCapturing = false
-
-                let afterChangeCount = NSPasteboard.general.changeCount
-                guard afterChangeCount != beforeChangeCount else { return }
-
-                ClipboardStore.shared.pasteCurrentClipboard(silentIfDuplicate: false)
-
-                if self.autoPinAfterCapture,
-                   let img = NSImage(pasteboard: NSPasteboard.general) {
-                    let pinKey = "capture-\(UUID().uuidString)"
-                    ImagePreviewWindowController.shared.show(
-                        key: pinKey,
-                        title: L10n.shared.t("截屏贴图", "Screenshot Pin"),
-                        image: img,
-                        onCopy: {
-                            let pb = NSPasteboard.general
-                            pb.clearContents()
-                            pb.writeObjects([img])
-                        },
-                        onRequestSave: {
-                            if let latest = ClipboardStore.shared.entries.first, latest.kind == .image {
-                                PortalWindowManager.shared.saveClipboardImageQuickly(latest)
+        SnipasteOverlayController.shared.startInteractiveCapture(
+            onPin: { [weak self] img in
+                self?.deliverCapturedImage(img, shouldPin: true)
+            },
+            onCopy: { [weak self] img in
+                self?.deliverCapturedImage(img, shouldPin: false)
+            },
+            onOCR: { img in
+                OCRService.recognizeText(from: img) { result in
+                    Task { @MainActor in
+                        if case .success(let text) = result {
+                            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmed.isEmpty {
+                                let pb = NSPasteboard.general
+                                pb.clearContents()
+                                pb.setString(trimmed, forType: .string)
+                                ClipboardStore.shared.addText(trimmed, silentIfDuplicate: true)
                             }
                         }
-                    )
+                    }
+                }
+            },
+            onSave: { img in
+                guard let tiff = img.tiffRepresentation,
+                      let rep = NSBitmapImageRep(data: tiff),
+                      let pngData = rep.representation(using: .png, properties: [:]) else { return }
+                let f = DateFormatter()
+                f.dateFormat = "yyyyMMdd-HHmmss"
+                let panel = NSSavePanel()
+                panel.nameFieldStringValue = "Screenshot-\(f.string(from: Date())).png"
+                panel.canCreateDirectories = true
+                panel.prompt = L10n.shared.t("保存截图", "Save Screenshot")
+                NSApp.activate(ignoringOtherApps: true)
+                if panel.runModal() == .OK, let url = panel.url {
+                    try? pngData.write(to: url)
                 }
             }
+        )
+    }
+
+    /// Directly writes the freshly captured image to pasteboard, adds to ClipboardStore, and optionally pins it.
+    /// Never reads back from pasteboard, making "previous screenshot" bugs impossible.
+    private func deliverCapturedImage(_ img: NSImage, shouldPin: Bool) {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.writeObjects([img])
+        ClipboardStore.shared.addImage(img, silentIfDuplicate: false)
+
+        if shouldPin {
+            let pinKey = "capture-\(UUID().uuidString)"
+            ImagePreviewWindowController.shared.show(
+                key: pinKey,
+                title: L10n.shared.t("截屏贴图", "Screenshot Pin"),
+                image: img,
+                onCopy: {
+                    let p = NSPasteboard.general
+                    p.clearContents()
+                    p.writeObjects([img])
+                },
+                onRequestSave: {
+                    if let latest = ClipboardStore.shared.entries.first, latest.kind == .image {
+                        PortalWindowManager.shared.saveClipboardImageQuickly(latest)
+                    }
+                }
+            )
         }
     }
 }

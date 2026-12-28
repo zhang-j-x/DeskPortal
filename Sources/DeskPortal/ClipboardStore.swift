@@ -145,6 +145,12 @@ final class ClipboardStore: ObservableObject {
         }
     }
 
+    func addImage(_ image: NSImage, silentIfDuplicate: Bool = false) {
+        lastChangeCount = NSPasteboard.general.changeCount
+        guard let tiff = image.tiffRepresentation else { return }
+        saveImageDataAsync(tiff, isAlreadyPNG: false, silentIfDuplicate: silentIfDuplicate)
+    }
+
     private func saveImageDataAsync(_ rawData: Data, isAlreadyPNG: Bool, silentIfDuplicate: Bool) {
         let targetDir = imagesDir
         let fileName = "clip-\(UUID().uuidString.prefix(8)).png"
