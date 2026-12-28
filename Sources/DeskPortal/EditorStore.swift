@@ -49,11 +49,15 @@ final class EditorStore: ObservableObject {
     @Published var notes: [ScratchNote] = []
     @Published var activeNoteID: UUID?
     @Published private(set) var statusMessage: String?
+    @Published private(set) var externallyModifiedNoteIDs: Set<UUID> = []
 
     private let fm = FileManager.default
     private let ioQueue = DispatchQueue(label: "com.local.DeskPortal.editorIO", qos: .utility)
     private var dirtyNoteIDs = Set<UUID>()
     private var saveWorkItem: DispatchWorkItem?
+    private var lastSyncedDiskContent: [UUID: String] = [:]
+    private var lastSyncedFileSize: [UUID: Int64] = [:]
+    private var linkedFileWatcherTimer: Timer?
 
     private static let shortTimestampFormatter: DateFormatter = {
         let f = DateFormatter()
@@ -88,7 +92,16 @@ final class EditorStore: ObservableObject {
             persistAsync()
         } else {
             activeNoteID = notes.first?.id
+            for note in notes where note.linkedFilePath != nil {
+                lastSyncedDiskContent[note.id] = note.content
+                if let path = note.linkedFilePath,
+                   let attrs = try? fm.attributesOfItem(atPath: path),
+                   let size = attrs[.size] as? Int64 {
+                    lastSyncedFileSize[note.id] = size
+                }
+            }
         }
+        startLinkedFileWatcher()
     }
 
     var activeNoteIndex: Int? {
@@ -176,6 +189,9 @@ final class EditorStore: ObservableObject {
         }
         notes.removeAll { $0.id == id }
         dirtyNoteIDs.remove(id)
+        lastSyncedDiskContent.removeValue(forKey: id)
+        lastSyncedFileSize.removeValue(forKey: id)
+        externallyModifiedNoteIDs.remove(id)
         NotificationCenter.default.post(name: .deskPortalNoteDeleted, object: id)
         if notes.isEmpty {
             _ = createBlankNote()
@@ -329,13 +345,18 @@ final class EditorStore: ObservableObject {
             return nil
         }
 
-        let mtime = (try? fm.attributesOfItem(atPath: resolvedURL.path)[.modificationDate] as? Date)?.timeIntervalSince1970
+        let attrs = try? fm.attributesOfItem(atPath: resolvedURL.path)
+        let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970
+        let fileSize = attrs?[.size] as? Int64
 
         if let idx = notes.firstIndex(where: { $0.linkedFilePath == resolvedURL.path }) {
             // P1 fix: do not silently overwrite unsaved local edits when re-opening an already-open tab
             activeNoteID = notes[idx].id
             if notes[idx].content == content {
                 notes[idx].linkedFileMtime = mtime
+                lastSyncedDiskContent[notes[idx].id] = content
+                if let fileSize { lastSyncedFileSize[notes[idx].id] = fileSize }
+                externallyModifiedNoteIDs.remove(notes[idx].id)
                 showStatus(L10n.shared.t("已切换到「\(notes[idx].title)」", "Switched to \"\(notes[idx].title)\""))
             } else {
                 showStatus(L10n.shared.t("已切换到「\(notes[idx].title)」（保留当前未保存修改）", "Switched to \"\(notes[idx].title)\" (unsaved edits preserved)"))
@@ -353,10 +374,127 @@ final class EditorStore: ObservableObject {
         )
         notes.insert(note, at: 0)
         activeNoteID = note.id
+        lastSyncedDiskContent[note.id] = content
+        if let fileSize { lastSyncedFileSize[note.id] = fileSize }
+        externallyModifiedNoteIDs.remove(note.id)
         dirtyNoteIDs.insert(note.id)
         persistAsync()
         showStatus(L10n.shared.t("已打开「\(resolvedURL.lastPathComponent)」", "Opened \"\(resolvedURL.lastPathComponent)\""))
         return note
+    }
+
+    // MARK: - Live External File Watcher (Auto-Reload for Logs & External Edits)
+
+    private func startLinkedFileWatcher() {
+        linkedFileWatcherTimer?.invalidate()
+        linkedFileWatcherTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                self?.pollLinkedFiles()
+            }
+        }
+    }
+
+    private func pollLinkedFiles() {
+        let targets: [(UUID, String, TimeInterval?, Int64?)] = notes.compactMap { note in
+            guard let path = note.linkedFilePath else { return nil }
+            return (note.id, path, note.linkedFileMtime, lastSyncedFileSize[note.id])
+        }
+        guard !targets.isEmpty else { return }
+
+        ioQueue.async { [weak self] in
+            let localFM = FileManager.default
+            var updates: [(UUID, String, TimeInterval, Int64)] = []
+            for (id, path, savedMtime, savedSize) in targets {
+                guard let attrs = try? localFM.attributesOfItem(atPath: path),
+                      let diskDate = attrs[.modificationDate] as? Date,
+                      let diskSize = attrs[.size] as? Int64 else { continue }
+                let diskMtime = diskDate.timeIntervalSince1970
+                let mtimeChanged = savedMtime == nil || abs(diskMtime - (savedMtime ?? 0)) > 0.01
+                let sizeChanged = savedSize == nil || diskSize != savedSize
+                guard mtimeChanged || sizeChanged else { continue }
+                guard diskSize <= 5 * 1024 * 1024 else { continue }
+                guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)) else { continue }
+
+                let hasUTF16BOM = data.count >= 2 && (
+                    (data[0] == 0xFF && data[1] == 0xFE) ||
+                    (data[0] == 0xFE && data[1] == 0xFF)
+                )
+                if !hasUTF16BOM && data.prefix(8192).contains(0) { continue }
+
+                let gb18030 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+                guard let text = String(data: data, encoding: .utf8)
+                    ?? (hasUTF16BOM ? String(data: data, encoding: .utf16) : nil)
+                    ?? String(data: data, encoding: gb18030) else { continue }
+
+                updates.append((id, text, diskMtime, diskSize))
+            }
+
+            guard !updates.isEmpty else { return }
+            Task { @MainActor in
+                self?.applyExternalUpdates(updates)
+            }
+        }
+    }
+
+    private func applyExternalUpdates(_ updates: [(UUID, String, TimeInterval, Int64)]) {
+        for (id, newText, diskMtime, diskSize) in updates {
+            guard let idx = notes.firstIndex(where: { $0.id == id }) else { continue }
+            if notes[idx].content == newText {
+                notes[idx].linkedFileMtime = diskMtime
+                lastSyncedDiskContent[id] = newText
+                lastSyncedFileSize[id] = diskSize
+                externallyModifiedNoteIDs.remove(id)
+                continue
+            }
+
+            let hasUnsavedLocalEdits = (lastSyncedDiskContent[id] != nil && notes[idx].content != lastSyncedDiskContent[id])
+            if hasUnsavedLocalEdits {
+                externallyModifiedNoteIDs.insert(id)
+            } else {
+                notes[idx].content = newText
+                notes[idx].linkedFileMtime = diskMtime
+                notes[idx].updatedAt = Date()
+                lastSyncedDiskContent[id] = newText
+                lastSyncedFileSize[id] = diskSize
+                externallyModifiedNoteIDs.remove(id)
+                dirtyNoteIDs.insert(id)
+                schedulePersist()
+                if activeNoteID == id {
+                    showStatus(L10n.shared.t("已实时同步外部更新：\(notes[idx].title)", "Live synced: \(notes[idx].title)"))
+                }
+            }
+        }
+    }
+
+    func reloadLinkedFile(noteID: UUID) {
+        guard let idx = notes.firstIndex(where: { $0.id == noteID }),
+              let url = notes[idx].linkedFileURL else { return }
+        guard let data = try? Data(contentsOf: url) else {
+            showStatus(L10n.shared.t("无法重新读取「\(url.lastPathComponent)」", "Cannot reload \"\(url.lastPathComponent)\""))
+            return
+        }
+        let hasUTF16BOM = data.count >= 2 && (
+            (data[0] == 0xFF && data[1] == 0xFE) ||
+            (data[0] == 0xFE && data[1] == 0xFF)
+        )
+        let gb18030 = String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(CFStringEncoding(CFStringEncodings.GB_18030_2000.rawValue)))
+        guard let content = String(data: data, encoding: .utf8)
+            ?? (hasUTF16BOM ? String(data: data, encoding: .utf16) : nil)
+            ?? String(data: data, encoding: gb18030) else { return }
+
+        let attrs = try? fm.attributesOfItem(atPath: url.path)
+        let mtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970
+        let size = attrs?[.size] as? Int64
+
+        notes[idx].content = content
+        notes[idx].linkedFileMtime = mtime
+        notes[idx].updatedAt = Date()
+        lastSyncedDiskContent[noteID] = content
+        if let size { lastSyncedFileSize[noteID] = size }
+        externallyModifiedNoteIDs.remove(noteID)
+        dirtyNoteIDs.insert(noteID)
+        persistAsync()
+        showStatus(L10n.shared.t("已从磁盘重新加载「\(notes[idx].title)」", "Reloaded \"\(notes[idx].title)\" from disk"))
     }
 
     func saveBackToLinkedFile(noteID: UUID) {
@@ -382,7 +520,11 @@ final class EditorStore: ObservableObject {
 
         do {
             try notes[idx].content.write(to: targetURL, atomically: true, encoding: .utf8)
-            notes[idx].linkedFileMtime = (try? fm.attributesOfItem(atPath: targetURL.path)[.modificationDate] as? Date)?.timeIntervalSince1970
+            let attrs = try? fm.attributesOfItem(atPath: targetURL.path)
+            notes[idx].linkedFileMtime = (attrs?[.modificationDate] as? Date)?.timeIntervalSince1970
+            lastSyncedDiskContent[noteID] = notes[idx].content
+            if let size = attrs?[.size] as? Int64 { lastSyncedFileSize[noteID] = size }
+            externallyModifiedNoteIDs.remove(noteID)
             dirtyNoteIDs.insert(noteID)
             persistAsync()
             showStatus(L10n.shared.t("已回写原文件「\(targetURL.lastPathComponent)」", "Saved back to \"\(targetURL.lastPathComponent)\""))

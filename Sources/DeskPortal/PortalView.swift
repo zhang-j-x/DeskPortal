@@ -738,6 +738,11 @@ struct PortalView: View {
                                     Button(l10n.t("保存为文件…", "Save as File…")) {
                                         beginSaveNote(note)
                                     }
+                                    if note.linkedFileURL != nil {
+                                        Button(l10n.t("从磁盘重新加载", "Reload from Disk")) {
+                                            editor.reloadLinkedFile(noteID: note.id)
+                                        }
+                                    }
                                     Button(l10n.t("复制全文", "Copy All")) {
                                         editor.copyNoteContent(noteID: note.id)
                                     }
@@ -854,24 +859,64 @@ struct PortalView: View {
                         }
                         .buttonStyle(.plain)
                         .help(l10n.t("直接回写原文件", "Write back to original file"))
-                    }
 
-                    Button {
-                        beginSaveNote(note)
-                    } label: {
-                        Label(l10n.t("保存", "Save"), systemImage: "square.and.arrow.down")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4.5)
-                            .background(Color.accentColor.opacity(0.88))
-                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        Button {
+                            beginSaveNote(note)
+                        } label: {
+                            Image(systemName: "square.and.arrow.down")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(.white)
+                                .frame(width: 24, height: 24)
+                                .background(Color.accentColor.opacity(0.88))
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .help(l10n.t("另存为文件到指定分组目录", "Save copy to folder"))
+                    } else {
+                        Button {
+                            beginSaveNote(note)
+                        } label: {
+                            Label(l10n.t("保存", "Save"), systemImage: "square.and.arrow.down")
+                                .font(.system(size: 11, weight: .medium))
+                                .lineLimit(1)
+                                .fixedSize(horizontal: true, vertical: false)
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4.5)
+                                .background(Color.accentColor.opacity(0.88))
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                        .help(l10n.t("保存为文件到指定分组目录", "Save as file to folder"))
                     }
-                    .buttonStyle(.plain)
-                    .help(l10n.t("保存为文件到指定分组目录", "Save as file to folder"))
                 }
                 .padding(.horizontal, 10)
                 .padding(.bottom, 7)
+
+                if editor.externallyModifiedNoteIDs.contains(note.id) {
+                    HStack(spacing: 6) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.orange)
+                        Text(l10n.t("磁盘文件已在外部更新（当前保留本地修改）", "File changed on disk (local edits kept)"))
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(.primary.opacity(0.9))
+                            .lineLimit(1)
+                        Spacer()
+                        Button(l10n.t("重新加载", "Reload")) {
+                            editor.reloadLinkedFile(noteID: note.id)
+                        }
+                        .buttonStyle(.plain)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(.orange)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.orange.opacity(0.14))
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .padding(.horizontal, 10)
+                    .padding(.bottom, 6)
+                }
 
                 if showEditorFindBar {
                     let matchCnt = editor.matchCount(in: note.id, query: editorFindText)
