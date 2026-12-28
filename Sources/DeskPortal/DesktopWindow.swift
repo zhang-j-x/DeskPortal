@@ -589,6 +589,7 @@ final class FloatingPinPanel: NSPanel {
 final class ZoomableImagePanel: NSPanel {
     override var canBecomeKey: Bool { true }
     var aspectRatioSize: NSSize = NSSize(width: 400, height: 300)
+    var isPinnedLocked: Bool = false
     var onUndoAction: (() -> Void)?
     var onRedoAction: (() -> Void)?
     var onCopyImageAction: (() -> Void)?
@@ -602,7 +603,9 @@ final class ZoomableImagePanel: NSPanel {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if event.keyCode == 53 { // Esc
             if onEscapeAction?() == true { return true }
-            close()
+            if !isPinnedLocked {
+                close()
+            }
             return true
         }
         if let key = event.charactersIgnoringModifiers?.lowercased() {
@@ -638,6 +641,7 @@ final class ZoomableImagePanel: NSPanel {
     }
 
     override func scrollWheel(with event: NSEvent) {
+        guard !isPinnedLocked else { return }
         let delta = event.scrollingDeltaY
         guard abs(delta) > 0.1 else {
             super.scrollWheel(with: event)
@@ -737,7 +741,14 @@ final class ImagePreviewWindowController: NSObject, NSWindowDelegate {
             },
             onRequestQuickSaveOriginal: onRequestSave,
             onToggleMovable: { [weak p] movable in
-                p?.isMovableByWindowBackground = movable
+                guard let p else { return }
+                p.isMovableByWindowBackground = movable && !p.isPinnedLocked
+            },
+            onTogglePinnedLock: { [weak p] locked in
+                guard let p else { return }
+                p.isPinnedLocked = locked
+                p.isMovableByWindowBackground = !locked
+                p.level = .floating
             },
             onToggleGhostOpacity: { [weak p] isGhost in
                 p?.alphaValue = isGhost ? 0.55 : 1.0
@@ -819,12 +830,14 @@ private struct ImagePreviewContentView: View {
     let onSaveRendered: (NSImage) -> Void
     let onRequestQuickSaveOriginal: (() -> Void)?
     let onToggleMovable: (Bool) -> Void
+    let onTogglePinnedLock: (Bool) -> Void
     let onToggleGhostOpacity: (Bool) -> Void
     let onBindShortcuts: (@escaping () -> Void, @escaping () -> Void, @escaping () -> Void, @escaping () -> Bool) -> Void
     let onClose: () -> Void
 
     @State private var isHovered: Bool = false
     @State private var showInitialBar: Bool = false
+    @State private var isPinnedLocked: Bool = false
     @State private var isGhostOpacity: Bool = false
     @State private var activeTool: AnnotationTool = .none
     @State private var selectedColor: AnnotationColor = AnnotationColor.palette[0]
@@ -1115,6 +1128,31 @@ private struct ImagePreviewContentView: View {
                             .help(L10n.shared.t("识别图片中的文字 (OCR 并复制)", "Extract Text (Offline OCR)"))
 
                             Button {
+                                isPinnedLocked.toggle()
+                                if isPinnedLocked {
+                                    if pendingTextNormPoint != nil { commitPendingText() }
+                                    activeTool = .none
+                                    showInitialBar = false
+                                    onTogglePinnedLock(true)
+                                    showToast(L10n.shared.t("已固定贴图（锁定位置、缩放与 Esc）", "Image Pinned (Locked position, zoom & Esc)"))
+                                } else {
+                                    onTogglePinnedLock(false)
+                                    showToast(L10n.shared.t("已取消固定", "Image Unpinned"))
+                                }
+                            } label: {
+                                Image(systemName: isPinnedLocked ? "pin.fill" : "pin")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(isPinnedLocked ? Color.white : .white.opacity(0.82))
+                                    .frame(width: 23, height: 22)
+                                    .background(isPinnedLocked ? Color.orange : Color.white.opacity(0.08))
+                                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .help(isPinnedLocked
+                                  ? L10n.shared.t("已固定到屏幕（点击解锁拖动/缩放）", "Pinned (Click to unlock drag/zoom)")
+                                  : L10n.shared.t("固定贴图到屏幕（防误拖、防缩放、防 Esc 误关）", "Pin Image (Lock position, zoom & Esc)"))
+
+                            Button {
                                 isGhostOpacity.toggle()
                                 onToggleGhostOpacity(isGhostOpacity)
                             } label: {
@@ -1274,7 +1312,12 @@ private struct ImagePreviewContentView: View {
         }
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.white.opacity(isHovered ? 0.35 : 0.18), lineWidth: 1)
+                .strokeBorder(
+                    isPinnedLocked
+                        ? Color.orange.opacity(isHovered ? 0.75 : 0.45)
+                        : Color.white.opacity(isHovered ? 0.35 : 0.18),
+                    lineWidth: isPinnedLocked ? 1.4 : 1
+                )
         )
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.16)) {
