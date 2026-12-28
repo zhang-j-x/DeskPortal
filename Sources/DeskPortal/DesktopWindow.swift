@@ -425,8 +425,11 @@ extension Notification.Name {
 
 enum AnnotationTool: String, CaseIterable, Identifiable {
     case none = "浏览"
-    case rect = "红框"
+    case rect = "方框"
+    case ellipse = "椭圆"
     case arrow = "箭头"
+    case pen = "画笔"
+    case highlighter = "荧光笔"
     case mosaic = "打码"
     case step = "序号"
     case text = "文字"
@@ -437,7 +440,10 @@ enum AnnotationTool: String, CaseIterable, Identifiable {
         switch self {
         case .none: return "hand.point.up.left"
         case .rect: return "rectangle"
+        case .ellipse: return "oval"
         case .arrow: return "arrow.up.right"
+        case .pen: return "pencil.tip"
+        case .highlighter: return "highlighter"
         case .mosaic: return "checkerboard.rectangle"
         case .step: return "1.circle.fill"
         case .text: return "character.textbox"
@@ -449,13 +455,92 @@ enum AnnotationTool: String, CaseIterable, Identifiable {
         let t = L10n.shared.t
         switch self {
         case .none: return t("浏览 / 拖动窗口", "Browse / Drag Window")
-        case .rect: return t("标注：红框", "Annotate: Rectangle")
-        case .arrow: return t("标注：箭头", "Annotate: Arrow")
-        case .mosaic: return t("标注：打码", "Annotate: Mosaic")
-        case .step: return t("标注：步骤序号 ①②③", "Annotate: Step Badge ①②③")
-        case .text: return t("标注：文字批注", "Annotate: Text Label")
+        case .rect: return t("方框", "Rectangle")
+        case .ellipse: return t("椭圆 / 圆形", "Ellipse / Circle")
+        case .arrow: return t("箭头", "Arrow")
+        case .pen: return t("画笔（自由绘制）", "Freehand Pen")
+        case .highlighter: return t("荧光笔（半透明高亮）", "Highlighter")
+        case .mosaic: return t("马赛克打码", "Mosaic Blur")
+        case .step: return t("步骤序号 ①②③", "Step Badge ①②③")
+        case .text: return t("文字批注（透明背景）", "Text Label")
         }
     }
+
+    var usesColor: Bool {
+        switch self {
+        case .none, .mosaic: return false
+        default: return true
+        }
+    }
+}
+
+enum ArrowStyle: String, CaseIterable, Identifiable {
+    case filled = "实心"
+    case open = "线框"
+
+    var id: String { rawValue }
+
+    @MainActor
+    var localizedName: String {
+        switch self {
+        case .filled: return L10n.shared.t("实心箭头", "Filled")
+        case .open: return L10n.shared.t("线框箭头", "Open")
+        }
+    }
+}
+
+enum AnnotationStrokeSize: CGFloat, CaseIterable, Identifiable {
+    case small = 2.2
+    case medium = 3.6
+    case large = 6.0
+
+    var id: CGFloat { rawValue }
+
+    var dotDiameter: CGFloat {
+        switch self {
+        case .small: return 5
+        case .medium: return 8
+        case .large: return 11.5
+        }
+    }
+
+    var fontSize: CGFloat {
+        switch self {
+        case .small: return 13
+        case .medium: return 16
+        case .large: return 22
+        }
+    }
+
+    var stepRadius: CGFloat {
+        switch self {
+        case .small: return 10
+        case .medium: return 12.5
+        case .large: return 16
+        }
+    }
+}
+
+struct AnnotationColor: Identifiable, Equatable {
+    let id: String
+    let r: CGFloat
+    let g: CGFloat
+    let b: CGFloat
+
+    var swiftUIColor: Color { Color(red: r, green: g, blue: b) }
+    var nsColor: NSColor { NSColor(calibratedRed: r, green: g, blue: b, alpha: 1.0) }
+    var isLight: Bool { (0.299 * r + 0.587 * g + 0.114 * b) > 0.72 }
+
+    static let palette: [AnnotationColor] = [
+        AnnotationColor(id: "red",    r: 0.94, g: 0.22, b: 0.22),
+        AnnotationColor(id: "orange", r: 1.00, g: 0.58, b: 0.00),
+        AnnotationColor(id: "yellow", r: 1.00, g: 0.84, b: 0.04),
+        AnnotationColor(id: "green",  r: 0.19, g: 0.82, b: 0.35),
+        AnnotationColor(id: "blue",   r: 0.04, g: 0.52, b: 1.00),
+        AnnotationColor(id: "purple", r: 0.69, g: 0.32, b: 0.87),
+        AnnotationColor(id: "white",  r: 1.00, g: 1.00, b: 1.00),
+        AnnotationColor(id: "black",  r: 0.12, g: 0.12, b: 0.13)
+    ]
 }
 
 struct ImageAnnotation: Identifiable {
@@ -464,6 +549,10 @@ struct ImageAnnotation: Identifiable {
     /// Normalized coordinates (0...1) relative to image rect so resizing/exporting stays pixel-accurate
     var start: CGPoint
     var end: CGPoint
+    var points: [CGPoint] = []
+    var color: AnnotationColor = AnnotationColor.palette[0]
+    var strokeSize: AnnotationStrokeSize = .medium
+    var arrowStyle: ArrowStyle = .filled
     var text: String = ""
     var stepNumber: Int = 0
 }
@@ -736,6 +825,9 @@ private struct ImagePreviewContentView: View {
     @State private var showInitialBar: Bool = false
     @State private var isGhostOpacity: Bool = false
     @State private var activeTool: AnnotationTool = .none
+    @State private var selectedColor: AnnotationColor = AnnotationColor.palette[0]
+    @State private var selectedStroke: AnnotationStrokeSize = .medium
+    @State private var selectedArrowStyle: ArrowStyle = .filled
     @State private var annotations: [ImageAnnotation] = []
     @State private var redoStack: [ImageAnnotation] = []
     @State private var draftAnnotation: ImageAnnotation?
@@ -781,8 +873,8 @@ private struct ImagePreviewContentView: View {
                         HStack(spacing: 5) {
                             TextField(L10n.shared.t("输入批注，回车确认…", "Type note, press Enter…"), text: $pendingTextInput)
                                 .textFieldStyle(.plain)
-                                .font(.system(size: 14, weight: .bold))
-                                .foregroundStyle(Color(red: 0.94, green: 0.16, blue: 0.16))
+                                .font(.system(size: selectedStroke.fontSize, weight: .bold))
+                                .foregroundStyle(selectedColor.swiftUIColor)
                                 .frame(minWidth: 130, maxWidth: 260)
                                 .focused($isTextInputFocused)
                                 .onSubmit {
@@ -794,7 +886,7 @@ private struct ImagePreviewContentView: View {
                             } label: {
                                 Image(systemName: "checkmark.circle.fill")
                                     .font(.system(size: 13))
-                                    .foregroundStyle(Color(red: 0.94, green: 0.16, blue: 0.16))
+                                    .foregroundStyle(selectedColor.swiftUIColor)
                             }
                             .buttonStyle(.plain)
 
@@ -812,7 +904,7 @@ private struct ImagePreviewContentView: View {
                         .background(Color.clear)
                         .overlay(
                             RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .stroke(Color(red: 0.94, green: 0.16, blue: 0.16).opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                                .stroke(selectedColor.swiftUIColor.opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
                         )
                         .position(x: clampedX, y: clampedY)
                         .onAppear {
@@ -828,13 +920,45 @@ private struct ImagePreviewContentView: View {
                         .onChanged { value in
                             guard activeTool != .none, fitted.width > 1, fitted.height > 1 else { return }
                             switch activeTool {
-                            case .rect, .arrow, .mosaic:
+                            case .rect, .ellipse, .arrow, .mosaic:
                                 let dx = value.location.x - value.startLocation.x
                                 let dy = value.location.y - value.startLocation.y
                                 guard hypot(dx, dy) >= 2 else { return }
                                 let s = normalize(value.startLocation, in: fitted)
                                 let e = normalize(value.location, in: fitted)
-                                draftAnnotation = ImageAnnotation(tool: activeTool, start: s, end: e)
+                                draftAnnotation = ImageAnnotation(
+                                    tool: activeTool,
+                                    start: s,
+                                    end: e,
+                                    color: selectedColor,
+                                    strokeSize: selectedStroke,
+                                    arrowStyle: selectedArrowStyle
+                                )
+                            case .pen, .highlighter:
+                                let pt = normalize(value.location, in: fitted)
+                                if var existing = draftAnnotation, existing.tool == activeTool {
+                                    if let last = existing.points.last {
+                                        let dist = hypot((pt.x - last.x) * fitted.width, (pt.y - last.y) * fitted.height)
+                                        if dist >= 1.5 {
+                                            existing.points.append(pt)
+                                            existing.end = pt
+                                            draftAnnotation = existing
+                                        }
+                                    } else {
+                                        existing.points.append(pt)
+                                        draftAnnotation = existing
+                                    }
+                                } else {
+                                    let s = normalize(value.startLocation, in: fitted)
+                                    draftAnnotation = ImageAnnotation(
+                                        tool: activeTool,
+                                        start: s,
+                                        end: pt,
+                                        points: [s, pt],
+                                        color: selectedColor,
+                                        strokeSize: selectedStroke
+                                    )
+                                }
                             case .step, .text, .none:
                                 break
                             }
@@ -842,7 +966,7 @@ private struct ImagePreviewContentView: View {
                         .onEnded { value in
                             guard activeTool != .none, fitted.width > 1, fitted.height > 1 else { return }
                             switch activeTool {
-                            case .rect, .arrow, .mosaic:
+                            case .rect, .ellipse, .arrow, .mosaic, .pen, .highlighter:
                                 if let draft = draftAnnotation {
                                     appendAnnotation(draft)
                                     draftAnnotation = nil
@@ -850,7 +974,14 @@ private struct ImagePreviewContentView: View {
                             case .step:
                                 guard fitted.contains(value.location) else { return }
                                 let pt = normalize(value.location, in: fitted)
-                                let ann = ImageAnnotation(tool: .step, start: pt, end: pt, stepNumber: nextStepNumber)
+                                let ann = ImageAnnotation(
+                                    tool: .step,
+                                    start: pt,
+                                    end: pt,
+                                    color: selectedColor,
+                                    strokeSize: selectedStroke,
+                                    stepNumber: nextStepNumber
+                                )
                                 appendAnnotation(ann)
                             case .text:
                                 guard fitted.contains(value.location) else { return }
@@ -869,161 +1000,253 @@ private struct ImagePreviewContentView: View {
                 )
             }
 
-            // Floating hover toolbar (shows immediately after screenshot; auto-hides when mouse leaves)
+            // Floating hover toolbar (Snipaste 2-row style: main tools + contextual color/size/arrow bar)
             if isHovered || showInitialBar || activeTool != .none || pendingTextNormPoint != nil {
-                HStack(spacing: 5) {
-                    Button {
-                        onClose()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 13))
-                            .foregroundStyle(.white.opacity(0.85))
-                    }
-                    .buttonStyle(.plain)
-                    .help(L10n.shared.t("关闭贴图 (Esc)", "Close Pin (Esc)"))
-
-                    Text("\(Int(image.size.width))×\(Int(image.size.height))")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.75))
-
-                    Divider().frame(height: 14).opacity(0.35)
-
-                    // Annotation tools
-                    ForEach(AnnotationTool.allCases) { tool in
-                        Button {
-                            if pendingTextNormPoint != nil && tool != .text {
-                                commitPendingText()
-                            }
-                            activeTool = (activeTool == tool && tool != .none) ? .none : tool
-                            onToggleMovable(activeTool == .none)
-                        } label: {
-                            Image(systemName: tool.iconName)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(activeTool == tool ? Color.white : .white.opacity(0.75))
-                                .frame(width: 24, height: 22)
-                                .background(activeTool == tool ? Color.accentColor : Color.white.opacity(0.08))
-                                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .help(tool.localizedLabel)
-                    }
-
-                    if !annotations.isEmpty || !redoStack.isEmpty {
-                        Button {
-                            performUndo()
-                        } label: {
-                            Image(systemName: "arrow.uturn.backward")
-                                .font(.system(size: 11))
-                                .foregroundStyle(annotations.isEmpty ? .white.opacity(0.32) : .white.opacity(0.9))
-                                .frame(width: 24, height: 22)
-                                .background(Color.white.opacity(0.08))
-                                .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(annotations.isEmpty)
-                        .help(L10n.shared.t("撤销标注 (⌘Z)", "Undo Annotation (⌘Z)"))
-
-                        if !redoStack.isEmpty {
+                VStack(spacing: 5) {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
                             Button {
-                                performRedo()
+                                onClose()
                             } label: {
-                                Image(systemName: "arrow.uturn.forward")
+                                Image(systemName: "xmark.circle.fill")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(.white.opacity(0.85))
+                            }
+                            .buttonStyle(.plain)
+                            .help(L10n.shared.t("关闭贴图 (Esc)", "Close Pin (Esc)"))
+
+                            Text("\(Int(image.size.width))×\(Int(image.size.height))")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.72))
+
+                            Divider().frame(height: 14).opacity(0.35)
+
+                            // Annotation tools
+                            ForEach(AnnotationTool.allCases) { tool in
+                                Button {
+                                    if pendingTextNormPoint != nil && tool != .text {
+                                        commitPendingText()
+                                    }
+                                    activeTool = (activeTool == tool && tool != .none) ? .none : tool
+                                    onToggleMovable(activeTool == .none)
+                                } label: {
+                                    Image(systemName: tool.iconName)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundStyle(activeTool == tool ? Color.white : .white.opacity(0.78))
+                                        .frame(width: 23, height: 22)
+                                        .background(activeTool == tool ? Color.accentColor : Color.white.opacity(0.08))
+                                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                                .help(tool.localizedLabel)
+                            }
+
+                            if !annotations.isEmpty || !redoStack.isEmpty {
+                                Divider().frame(height: 14).opacity(0.35)
+
+                                Button {
+                                    performUndo()
+                                } label: {
+                                    Image(systemName: "arrow.uturn.backward")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(annotations.isEmpty ? .white.opacity(0.32) : .white.opacity(0.9))
+                                        .frame(width: 22, height: 22)
+                                        .background(Color.white.opacity(0.08))
+                                        .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(annotations.isEmpty)
+                                .help(L10n.shared.t("撤销标注 (⌘Z)", "Undo Annotation (⌘Z)"))
+
+                                if !redoStack.isEmpty {
+                                    Button {
+                                        performRedo()
+                                    } label: {
+                                        Image(systemName: "arrow.uturn.forward")
+                                            .font(.system(size: 11))
+                                            .foregroundStyle(.white.opacity(0.9))
+                                            .frame(width: 22, height: 22)
+                                            .background(Color.white.opacity(0.08))
+                                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(L10n.shared.t("重做标注 (⇧⌘Z)", "Redo Annotation (⇧⌘Z)"))
+                                }
+                            }
+
+                            Divider().frame(height: 14).opacity(0.35)
+
+                            Button {
+                                showToast(L10n.shared.t("正在识别文字…", "Recognizing text…"))
+                                OCRService.recognizeText(from: image) { result in
+                                    Task { @MainActor in
+                                        switch result {
+                                        case .success(let text):
+                                            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                                            if trimmed.isEmpty {
+                                                showToast(L10n.shared.t("未识别到文字", "No text detected"))
+                                            } else {
+                                                let pb = NSPasteboard.general
+                                                pb.clearContents()
+                                                pb.setString(trimmed, forType: .string)
+                                                ClipboardStore.shared.addText(trimmed, silentIfDuplicate: true)
+                                                showToast(L10n.shared.t("已识别并复制 \(trimmed.count) 字", "Copied \(trimmed.count) chars"))
+                                            }
+                                        case .failure:
+                                            showToast(L10n.shared.t("识别失败", "OCR failed"))
+                                        }
+                                    }
+                                }
+                            } label: {
+                                Image(systemName: "text.viewfinder")
                                     .font(.system(size: 11))
-                                    .foregroundStyle(.white.opacity(0.9))
-                                    .frame(width: 24, height: 22)
+                                    .foregroundStyle(.white)
+                                    .frame(width: 23, height: 22)
+                                    .background(Color.white.opacity(0.12))
+                                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .help(L10n.shared.t("识别图片中的文字 (OCR 并复制)", "Extract Text (Offline OCR)"))
+
+                            Button {
+                                isGhostOpacity.toggle()
+                                onToggleGhostOpacity(isGhostOpacity)
+                            } label: {
+                                Image(systemName: isGhostOpacity ? "circle.lefthalf.filled" : "circle.righthalf.filled")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(isGhostOpacity ? Color.accentColor : .white.opacity(0.8))
+                                    .frame(width: 23, height: 22)
                                     .background(Color.white.opacity(0.08))
                                     .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
                             }
                             .buttonStyle(.plain)
-                            .help(L10n.shared.t("重做标注 (⇧⌘Z)", "Redo Annotation (⇧⌘Z)"))
+                            .help(L10n.shared.t("半透明叠图对比", "Ghost Opacity Overlay"))
+
+                            Button {
+                                copyRenderedNow()
+                            } label: {
+                                Image(systemName: "doc.on.doc")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 23, height: 22)
+                                    .background(Color.white.opacity(0.12))
+                                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .help(L10n.shared.t("复制图片（含标注 ⌘C）", "Copy Image with Annotations (⌘C)"))
+
+                            Button {
+                                if pendingTextNormPoint != nil { commitPendingText() }
+                                if annotations.isEmpty, let quickSave = onRequestQuickSaveOriginal {
+                                    quickSave()
+                                } else {
+                                    onSaveRendered(renderFinalImage())
+                                }
+                            } label: {
+                                Image(systemName: "square.and.arrow.down")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.white)
+                                    .frame(width: 23, height: 22)
+                                    .background(Color.accentColor)
+                                    .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                            }
+                            .buttonStyle(.plain)
+                            .help(L10n.shared.t("重命名保存（含标注）", "Save Image with Annotations"))
                         }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
                     }
+                    .background(.ultraThinMaterial)
+                    .background(Color.black.opacity(0.50))
+                    .clipShape(Capsule())
+                    .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6))
 
-                    Spacer(minLength: 4)
+                    // Secondary Snipaste style bar (stroke/font size, colors, arrow style, clear)
+                    if activeTool != .none {
+                        HStack(spacing: 6) {
+                            // S / M / L stroke & size selector
+                            ForEach(AnnotationStrokeSize.allCases) { sz in
+                                Button {
+                                    selectedStroke = sz
+                                } label: {
+                                    Circle()
+                                        .fill(selectedStroke == sz ? Color.white : Color.white.opacity(0.45))
+                                        .frame(width: sz.dotDiameter, height: sz.dotDiameter)
+                                        .frame(width: 18, height: 18)
+                                        .background(selectedStroke == sz ? Color.accentColor.opacity(0.7) : Color.clear)
+                                        .clipShape(Circle())
+                                }
+                                .buttonStyle(.plain)
+                                .help(L10n.shared.t("粗细 / 字号", "Stroke / Font Size"))
+                            }
 
-                    Button {
-                        showToast(L10n.shared.t("正在识别文字…", "Recognizing text…"))
-                        OCRService.recognizeText(from: image) { result in
-                            Task { @MainActor in
-                                switch result {
-                                case .success(let text):
-                                    let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    if trimmed.isEmpty {
-                                        showToast(L10n.shared.t("未识别到文字", "No text detected"))
-                                    } else {
-                                        let pb = NSPasteboard.general
-                                        pb.clearContents()
-                                        pb.setString(trimmed, forType: .string)
-                                        ClipboardStore.shared.addText(trimmed, silentIfDuplicate: true)
-                                        showToast(L10n.shared.t("已识别并复制 \(trimmed.count) 字", "Copied \(trimmed.count) chars"))
+                            if activeTool.usesColor {
+                                Divider().frame(height: 12).opacity(0.35)
+
+                                ForEach(AnnotationColor.palette) { c in
+                                    Button {
+                                        selectedColor = c
+                                    } label: {
+                                        Circle()
+                                            .fill(c.swiftUIColor)
+                                            .frame(width: 13, height: 13)
+                                            .overlay(
+                                                Circle()
+                                                    .strokeBorder(
+                                                        selectedColor == c ? Color.white : Color.white.opacity(0.3),
+                                                        lineWidth: selectedColor == c ? 2.0 : 0.7
+                                                    )
+                                            )
+                                            .scaleEffect(selectedColor == c ? 1.15 : 1.0)
                                     }
-                                case .failure:
-                                    showToast(L10n.shared.t("识别失败", "OCR failed"))
+                                    .buttonStyle(.plain)
                                 }
                             }
+
+                            if activeTool == .arrow {
+                                Divider().frame(height: 12).opacity(0.35)
+                                ForEach(ArrowStyle.allCases) { style in
+                                    Button {
+                                        selectedArrowStyle = style
+                                    } label: {
+                                        Text(style.localizedName)
+                                            .font(.system(size: 10, weight: .medium))
+                                            .foregroundStyle(selectedArrowStyle == style ? .white : .white.opacity(0.65))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2.5)
+                                            .background(selectedArrowStyle == style ? Color.accentColor : Color.white.opacity(0.08))
+                                            .clipShape(Capsule())
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+
+                            if !annotations.isEmpty {
+                                Divider().frame(height: 12).opacity(0.35)
+                                Button {
+                                    annotations.removeAll()
+                                    redoStack.removeAll()
+                                    showToast(L10n.shared.t("已清空标注", "Annotations cleared"))
+                                } label: {
+                                    Text(L10n.shared.t("清空", "Clear"))
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundStyle(.white.opacity(0.8))
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2.5)
+                                        .background(Color.white.opacity(0.10))
+                                        .clipShape(Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
-                    } label: {
-                        Image(systemName: "text.viewfinder")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.white)
-                            .frame(width: 24, height: 22)
-                            .background(Color.white.opacity(0.12))
-                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(.ultraThinMaterial)
+                        .background(Color.black.opacity(0.50))
+                        .clipShape(Capsule())
+                        .overlay(Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.6))
                     }
-                    .buttonStyle(.plain)
-                    .help(L10n.shared.t("识别图片中的文字 (OCR 并复制)", "Extract Text (Offline OCR)"))
-
-                    Button {
-                        isGhostOpacity.toggle()
-                        onToggleGhostOpacity(isGhostOpacity)
-                    } label: {
-                        Image(systemName: isGhostOpacity ? "circle.lefthalf.filled" : "circle.righthalf.filled")
-                            .font(.system(size: 11))
-                            .foregroundStyle(isGhostOpacity ? Color.accentColor : .white.opacity(0.8))
-                            .frame(width: 24, height: 22)
-                            .background(Color.white.opacity(0.08))
-                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .help(L10n.shared.t("半透明叠图对比", "Ghost Opacity Overlay"))
-
-                    Button {
-                        copyRenderedNow()
-                    } label: {
-                        Image(systemName: "doc.on.doc")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.white)
-                            .frame(width: 24, height: 22)
-                            .background(Color.white.opacity(0.12))
-                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .help(L10n.shared.t("复制图片（含标注 ⌘C）", "Copy Image with Annotations (⌘C)"))
-
-                    Button {
-                        if pendingTextNormPoint != nil { commitPendingText() }
-                        if annotations.isEmpty, let quickSave = onRequestQuickSaveOriginal {
-                            quickSave()
-                        } else {
-                            onSaveRendered(renderFinalImage())
-                        }
-                    } label: {
-                        Image(systemName: "square.and.arrow.down")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.white)
-                            .frame(width: 24, height: 22)
-                            .background(Color.accentColor)
-                            .clipShape(RoundedRectangle(cornerRadius: 5, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .help(L10n.shared.t("重命名保存（含标注）", "Save Image with Annotations"))
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 6)
-                .background(.ultraThinMaterial)
-                .background(Color.black.opacity(0.45))
-                .clipShape(Capsule())
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6))
                 .padding(.top, 8)
                 .padding(.horizontal, 10)
                 .transition(.opacity)
@@ -1102,7 +1325,16 @@ private struct ImagePreviewContentView: View {
         guard let pt = pendingTextNormPoint else { return }
         let trimmed = pendingTextInput.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        appendAnnotation(ImageAnnotation(tool: .text, start: pt, end: pt, text: trimmed))
+        appendAnnotation(
+            ImageAnnotation(
+                tool: .text,
+                start: pt,
+                end: pt,
+                color: selectedColor,
+                strokeSize: selectedStroke,
+                text: trimmed
+            )
+        )
     }
 
     private func cancelPendingText() {
@@ -1153,14 +1385,29 @@ private struct ImagePreviewContentView: View {
         let p1 = CGPoint(x: rect.minX + ann.start.x * rect.width, y: rect.minY + ann.start.y * rect.height)
         let p2 = CGPoint(x: rect.minX + ann.end.x * rect.width, y: rect.minY + ann.end.y * rect.height)
         let box = CGRect(x: min(p1.x, p2.x), y: min(p1.y, p2.y), width: abs(p2.x - p1.x), height: abs(p2.y - p1.y))
+        let strokeW = ann.strokeSize.rawValue
+        let color = ann.color.swiftUIColor
 
         switch ann.tool {
         case .none:
             break
         case .rect:
-            ctx.stroke(Path(roundedRect: box, cornerRadius: 3), with: .color(.red), lineWidth: 2.8)
+            ctx.stroke(Path(roundedRect: box, cornerRadius: 3), with: .color(color), lineWidth: strokeW)
+        case .ellipse:
+            ctx.stroke(Path(ellipseIn: box), with: .color(color), lineWidth: strokeW)
+        case .pen, .highlighter:
+            guard ann.points.count >= 2 else { return }
+            var path = Path()
+            let mapped = ann.points.map { CGPoint(x: rect.minX + $0.x * rect.width, y: rect.minY + $0.y * rect.height) }
+            path.move(to: mapped[0])
+            for pt in mapped.dropFirst() {
+                path.addLine(to: pt)
+            }
+            let width = ann.tool == .highlighter ? strokeW * 4.2 : strokeW
+            let drawColor = ann.tool == .highlighter ? color.opacity(0.38) : color
+            ctx.stroke(path, with: .color(drawColor), style: StrokeStyle(lineWidth: width, lineCap: .round, lineJoin: .round))
         case .mosaic:
-            let block: CGFloat = 10
+            let block: CGFloat = max(8, strokeW * 3.0)
             var y = box.minY
             var row = 0
             while y < box.maxY {
@@ -1177,44 +1424,73 @@ private struct ImagePreviewContentView: View {
                 row += 1
             }
         case .arrow:
-            var line = Path()
-            line.move(to: p1)
-            line.addLine(to: p2)
-            ctx.stroke(line, with: .color(.red), style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
+            let dx = p2.x - p1.x
+            let dy = p2.y - p1.y
+            let len = hypot(dx, dy)
+            guard len > 2 else { return }
+            switch ann.arrowStyle {
+            case .filled:
+                // Snipaste classic tapered filled arrow
+                let ux = dx / len
+                let uy = dy / len
+                let px = -uy
+                let py = ux
+                let headLen = min(len * 0.45, max(14, strokeW * 4.2))
+                let headHalfW = headLen * 0.42
+                let neckHalfW = strokeW * 0.58
+                let tailHalfW = strokeW * 0.24
+                let base = CGPoint(x: p2.x - ux * headLen, y: p2.y - uy * headLen)
+                let neck = CGPoint(x: p2.x - ux * headLen * 0.80, y: p2.y - uy * headLen * 0.80)
+                var poly = Path()
+                poly.move(to: CGPoint(x: p1.x + px * tailHalfW, y: p1.y + py * tailHalfW))
+                poly.addLine(to: CGPoint(x: neck.x + px * neckHalfW, y: neck.y + py * neckHalfW))
+                poly.addLine(to: CGPoint(x: base.x + px * headHalfW, y: base.y + py * headHalfW))
+                poly.addLine(to: p2)
+                poly.addLine(to: CGPoint(x: base.x - px * headHalfW, y: base.y - py * headHalfW))
+                poly.addLine(to: CGPoint(x: neck.x - px * neckHalfW, y: neck.y - py * neckHalfW))
+                poly.addLine(to: CGPoint(x: p1.x - px * tailHalfW, y: p1.y - py * tailHalfW))
+                poly.closeSubpath()
+                ctx.fill(poly, with: .color(color))
+            case .open:
+                var line = Path()
+                line.move(to: p1)
+                line.addLine(to: p2)
+                ctx.stroke(line, with: .color(color), style: StrokeStyle(lineWidth: strokeW, lineCap: .round))
 
-            let angle = atan2(p2.y - p1.y, p2.x - p1.x)
-            let headLen: CGFloat = 13
-            let a1 = angle + .pi * 0.82
-            let a2 = angle - .pi * 0.82
-            var head = Path()
-            head.move(to: p2)
-            head.addLine(to: CGPoint(x: p2.x + cos(a1) * headLen, y: p2.y + sin(a1) * headLen))
-            head.move(to: p2)
-            head.addLine(to: CGPoint(x: p2.x + cos(a2) * headLen, y: p2.y + sin(a2) * headLen))
-            ctx.stroke(head, with: .color(.red), style: StrokeStyle(lineWidth: 2.8, lineCap: .round))
+                let angle = atan2(dy, dx)
+                let headLen = max(12, strokeW * 3.6)
+                let a1 = angle + .pi * 0.82
+                let a2 = angle - .pi * 0.82
+                var head = Path()
+                head.move(to: p2)
+                head.addLine(to: CGPoint(x: p2.x + cos(a1) * headLen, y: p2.y + sin(a1) * headLen))
+                head.move(to: p2)
+                head.addLine(to: CGPoint(x: p2.x + cos(a2) * headLen, y: p2.y + sin(a2) * headLen))
+                ctx.stroke(head, with: .color(color), style: StrokeStyle(lineWidth: strokeW, lineCap: .round))
+            }
         case .step:
-            let radius: CGFloat = 12
+            let radius = ann.strokeSize.stepRadius
             let circleRect = CGRect(x: p1.x - radius, y: p1.y - radius, width: radius * 2, height: radius * 2)
             let circlePath = Path(ellipseIn: circleRect)
-            ctx.fill(circlePath, with: .color(Color(red: 0.93, green: 0.22, blue: 0.22)))
-            ctx.stroke(circlePath, with: .color(.white), lineWidth: 1.8)
+            ctx.fill(circlePath, with: .color(color))
+            ctx.stroke(circlePath, with: .color(ann.color.isLight ? .black.opacity(0.65) : .white), lineWidth: 1.8)
             let numText = Text("\(ann.stepNumber)")
-                .font(.system(size: ann.stepNumber >= 10 ? 11 : 12.5, weight: .bold))
-                .foregroundColor(.white)
+                .font(.system(size: ann.stepNumber >= 10 ? radius * 0.88 : radius * 1.04, weight: .bold))
+                .foregroundColor(ann.color.isLight ? .black : .white)
             ctx.draw(numText, at: p1, anchor: .center)
         case .text:
             guard !ann.text.isEmpty else { return }
             let resolved = ctx.resolve(
                 Text(ann.text)
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundColor(Color(red: 0.94, green: 0.16, blue: 0.16))
+                    .font(.system(size: ann.strokeSize.fontSize, weight: .bold))
+                    .foregroundColor(color)
             )
-            let textSize = resolved.measure(in: CGSize(width: max(rect.width * 0.78, 160), height: 220))
+            let textSize = resolved.measure(in: CGSize(width: max(rect.width * 0.78, 160), height: 240))
             let drawX = min(max(p1.x - textSize.width / 2, rect.minX + 4), max(rect.minX + 4, rect.maxX - textSize.width - 4))
             let drawY = min(max(p1.y - textSize.height / 2, rect.minY + 4), max(rect.minY + 4, rect.maxY - textSize.height - 4))
             let drawRect = CGRect(x: drawX, y: drawY, width: textSize.width, height: textSize.height)
             ctx.drawLayer { layerCtx in
-                layerCtx.addFilter(.shadow(color: .black.opacity(0.28), radius: 1.2, x: 0, y: 0.8))
+                layerCtx.addFilter(.shadow(color: .black.opacity(0.30), radius: 1.2, x: 0, y: 0.8))
                 layerCtx.draw(resolved, in: drawRect)
             }
         }
@@ -1261,18 +1537,37 @@ private struct ImagePreviewContentView: View {
                 let p1 = NSPoint(x: ann.start.x * size.width, y: (1 - ann.start.y) * size.height)
                 let p2 = NSPoint(x: ann.end.x * size.width, y: (1 - ann.end.y) * size.height)
                 let box = NSRect(x: min(p1.x, p2.x), y: min(p1.y, p2.y), width: abs(p2.x - p1.x), height: abs(p2.y - p1.y))
-                let strokeW = max(2.5, min(size.width, size.height) * 0.0045)
+                let strokeW = ann.strokeSize.rawValue
+                let nsColor = ann.color.nsColor
 
                 switch ann.tool {
                 case .none:
                     break
                 case .rect:
-                    NSColor.systemRed.setStroke()
-                    let path = NSBezierPath(roundedRect: box, xRadius: 4, yRadius: 4)
+                    nsColor.setStroke()
+                    let path = NSBezierPath(roundedRect: box, xRadius: 3.5, yRadius: 3.5)
                     path.lineWidth = strokeW
                     path.stroke()
+                case .ellipse:
+                    nsColor.setStroke()
+                    let path = NSBezierPath(ovalIn: box)
+                    path.lineWidth = strokeW
+                    path.stroke()
+                case .pen, .highlighter:
+                    guard ann.points.count >= 2 else { continue }
+                    let path = NSBezierPath()
+                    path.lineCapStyle = .round
+                    path.lineJoinStyle = .round
+                    path.lineWidth = ann.tool == .highlighter ? strokeW * 4.2 : strokeW
+                    let first = NSPoint(x: ann.points[0].x * size.width, y: (1 - ann.points[0].y) * size.height)
+                    path.move(to: first)
+                    for pt in ann.points.dropFirst() {
+                        path.line(to: NSPoint(x: pt.x * size.width, y: (1 - pt.y) * size.height))
+                    }
+                    (ann.tool == .highlighter ? nsColor.withAlphaComponent(0.38) : nsColor).setStroke()
+                    path.stroke()
                 case .mosaic:
-                    let block = max(12.0, min(size.width, size.height) * 0.018)
+                    let block = max(8.0, strokeW * 3.0)
                     var y = box.minY
                     var row = 0
                     while y < box.maxY {
@@ -1290,37 +1585,66 @@ private struct ImagePreviewContentView: View {
                         row += 1
                     }
                 case .arrow:
-                    NSColor.systemRed.setStroke()
-                    let line = NSBezierPath()
-                    line.lineWidth = strokeW
-                    line.lineCapStyle = .round
-                    line.move(to: p1)
-                    line.line(to: p2)
-                    let angle = atan2(p2.y - p1.y, p2.x - p1.x)
-                    let headLen = max(14.0, strokeW * 4.5)
-                    let a1 = angle + .pi * 0.82
-                    let a2 = angle - .pi * 0.82
-                    line.move(to: p2)
-                    line.line(to: NSPoint(x: p2.x + cos(a1) * headLen, y: p2.y + sin(a1) * headLen))
-                    line.move(to: p2)
-                    line.line(to: NSPoint(x: p2.x + cos(a2) * headLen, y: p2.y + sin(a2) * headLen))
-                    line.stroke()
+                    let dx = p2.x - p1.x
+                    let dy = p2.y - p1.y
+                    let len = hypot(dx, dy)
+                    guard len > 2 else { continue }
+                    switch ann.arrowStyle {
+                    case .filled:
+                        let ux = dx / len
+                        let uy = dy / len
+                        let px = -uy
+                        let py = ux
+                        let headLen = min(len * 0.45, max(14.0, strokeW * 4.2))
+                        let headHalfW = headLen * 0.42
+                        let neckHalfW = strokeW * 0.58
+                        let tailHalfW = strokeW * 0.24
+                        let base = NSPoint(x: p2.x - ux * headLen, y: p2.y - uy * headLen)
+                        let neck = NSPoint(x: p2.x - ux * headLen * 0.80, y: p2.y - uy * headLen * 0.80)
+                        let poly = NSBezierPath()
+                        poly.move(to: NSPoint(x: p1.x + px * tailHalfW, y: p1.y + py * tailHalfW))
+                        poly.line(to: NSPoint(x: neck.x + px * neckHalfW, y: neck.y + py * neckHalfW))
+                        poly.line(to: NSPoint(x: base.x + px * headHalfW, y: base.y + py * headHalfW))
+                        poly.line(to: p2)
+                        poly.line(to: NSPoint(x: base.x - px * headHalfW, y: base.y - py * headHalfW))
+                        poly.line(to: NSPoint(x: neck.x - px * neckHalfW, y: neck.y - py * neckHalfW))
+                        poly.line(to: NSPoint(x: p1.x - px * tailHalfW, y: p1.y - py * tailHalfW))
+                        poly.close()
+                        nsColor.setFill()
+                        poly.fill()
+                    case .open:
+                        nsColor.setStroke()
+                        let line = NSBezierPath()
+                        line.lineWidth = strokeW
+                        line.lineCapStyle = .round
+                        line.move(to: p1)
+                        line.line(to: p2)
+                        let angle = atan2(dy, dx)
+                        let headLen = max(12.0, strokeW * 3.6)
+                        let a1 = angle + .pi * 0.82
+                        let a2 = angle - .pi * 0.82
+                        line.move(to: p2)
+                        line.line(to: NSPoint(x: p2.x + cos(a1) * headLen, y: p2.y + sin(a1) * headLen))
+                        line.move(to: p2)
+                        line.line(to: NSPoint(x: p2.x + cos(a2) * headLen, y: p2.y + sin(a2) * headLen))
+                        line.stroke()
+                    }
                 case .step:
-                    let radius = max(14.0, min(size.width, size.height) * 0.022)
+                    let radius = ann.strokeSize.stepRadius
                     let circleRect = NSRect(x: p1.x - radius, y: p1.y - radius, width: radius * 2, height: radius * 2)
                     let circle = NSBezierPath(ovalIn: circleRect)
-                    NSColor(calibratedRed: 0.93, green: 0.22, blue: 0.22, alpha: 1.0).setFill()
+                    nsColor.setFill()
                     circle.fill()
-                    NSColor.white.setStroke()
-                    circle.lineWidth = max(1.8, radius * 0.14)
+                    (ann.color.isLight ? NSColor.black.withAlphaComponent(0.65) : NSColor.white).setStroke()
+                    circle.lineWidth = 1.8
                     circle.stroke()
 
-                    let fontSize = ann.stepNumber >= 10 ? radius * 0.92 : radius * 1.08
+                    let fontSize = ann.stepNumber >= 10 ? radius * 0.88 : radius * 1.04
                     let paragraph = NSMutableParagraphStyle()
                     paragraph.alignment = .center
                     let attrs: [NSAttributedString.Key: Any] = [
                         .font: NSFont.systemFont(ofSize: fontSize, weight: .bold),
-                        .foregroundColor: NSColor.white,
+                        .foregroundColor: ann.color.isLight ? NSColor.black : NSColor.white,
                         .paragraphStyle: paragraph
                     ]
                     let attrStr = NSAttributedString(string: "\(ann.stepNumber)", attributes: attrs)
@@ -1334,14 +1658,14 @@ private struct ImagePreviewContentView: View {
                     attrStr.draw(in: drawRect)
                 case .text:
                     guard !ann.text.isEmpty else { continue }
-                    let fontSize = max(16.0, min(size.width, size.height) * 0.026)
+                    let fontSize = ann.strokeSize.fontSize
                     let shadow = NSShadow()
-                    shadow.shadowColor = NSColor.black.withAlphaComponent(0.28)
+                    shadow.shadowColor = NSColor.black.withAlphaComponent(0.30)
                     shadow.shadowOffset = NSSize(width: 0, height: -1)
                     shadow.shadowBlurRadius = 1.5
                     let attrs: [NSAttributedString.Key: Any] = [
                         .font: NSFont.systemFont(ofSize: fontSize, weight: .bold),
-                        .foregroundColor: NSColor(calibratedRed: 0.94, green: 0.16, blue: 0.16, alpha: 1.0),
+                        .foregroundColor: nsColor,
                         .shadow: shadow
                     ]
                     let attrStr = NSAttributedString(string: ann.text, attributes: attrs)

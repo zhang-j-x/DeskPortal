@@ -679,73 +679,115 @@ struct PortalView: View {
 
     private var editorWorkspaceArea: some View {
         VStack(spacing: 0) {
-            // Clean note tabs strip
-            HStack(spacing: 5) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 5) {
-                        ForEach(editor.notes) { note in
-                            let isSelected = editor.activeNote?.id == note.id
-                            HStack(spacing: 4) {
-                                Image(systemName: note.isLikelyJSON ? "curlybraces" : "doc.text")
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                                Text(note.title)
-                                    .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
-                                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                                    .lineLimit(1)
-                                if editor.notes.count > 1 && isSelected {
-                                    Button {
-                                        editor.deleteNote(id: note.id)
-                                    } label: {
-                                        Image(systemName: "xmark")
-                                            .font(.system(size: 7.5, weight: .bold))
-                                            .foregroundStyle(.secondary)
-                                            .frame(width: 14, height: 14)
-                                            .background(Color.white.opacity(0.1))
-                                            .clipShape(Circle())
+            // Clean note tabs strip (with max-width truncation + all-files dropdown switcher)
+            HStack(spacing: 4) {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 5) {
+                            ForEach(editor.notes) { note in
+                                let isSelected = editor.activeNote?.id == note.id
+                                HStack(spacing: 4) {
+                                    Image(systemName: note.linkedFileURL != nil ? "doc.badge.gearshape" : (note.isLikelyJSON ? "curlybraces" : "doc.text"))
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                                    Text(note.title)
+                                        .font(.system(size: 11, weight: isSelected ? .semibold : .regular))
+                                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .frame(maxWidth: 96, alignment: .leading)
+                                    if editor.notes.count > 1 && isSelected {
+                                        Button {
+                                            editor.deleteNote(id: note.id)
+                                        } label: {
+                                            Image(systemName: "xmark")
+                                                .font(.system(size: 7.5, weight: .bold))
+                                                .foregroundStyle(.secondary)
+                                                .frame(width: 14, height: 14)
+                                                .background(Color.white.opacity(0.1))
+                                                .clipShape(Circle())
+                                        }
+                                        .buttonStyle(.plain)
                                     }
-                                    .buttonStyle(.plain)
                                 }
-                            }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4.5)
-                            .background(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .fill(isSelected ? Color.white.opacity(0.13) : Color.white.opacity(0.03))
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(isSelected ? Color.white.opacity(0.16) : Color.clear, lineWidth: 0.6)
-                            )
-                            .contentShape(Rectangle())
-                            .onTapGesture(count: 2) {
-                                editor.activeNoteID = note.id
-                                openLargeEditor(for: note)
-                            }
-                            .onTapGesture(count: 1) {
-                                editor.activeNoteID = note.id
-                            }
-                            .contextMenu {
-                                Button(l10n.t("大窗查看 / 编辑", "Open in Large Window")) {
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4.5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .fill(isSelected ? Color.white.opacity(0.13) : Color.white.opacity(0.03))
+                                )
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                        .strokeBorder(isSelected ? Color.white.opacity(0.16) : Color.clear, lineWidth: 0.6)
+                                )
+                                .id(note.id)
+                                .contentShape(Rectangle())
+                                .onTapGesture(count: 2) {
+                                    editor.activeNoteID = note.id
                                     openLargeEditor(for: note)
                                 }
-                                Button(l10n.t("保存为文件…", "Save as File…")) {
-                                    beginSaveNote(note)
+                                .onTapGesture(count: 1) {
+                                    editor.activeNoteID = note.id
                                 }
-                                Button(l10n.t("复制全文", "Copy All")) {
-                                    editor.copyNoteContent(noteID: note.id)
+                                .contextMenu {
+                                    Button(l10n.t("大窗查看 / 编辑", "Open in Large Window")) {
+                                        openLargeEditor(for: note)
+                                    }
+                                    Button(l10n.t("保存为文件…", "Save as File…")) {
+                                        beginSaveNote(note)
+                                    }
+                                    Button(l10n.t("复制全文", "Copy All")) {
+                                        editor.copyNoteContent(noteID: note.id)
+                                    }
+                                    Divider()
+                                    Button(l10n.t("删除草稿", "Delete Note"), role: .destructive) {
+                                        editor.deleteNote(id: note.id)
+                                    }
                                 }
-                                Divider()
-                                Button(l10n.t("删除草稿", "Delete Note"), role: .destructive) {
-                                    editor.deleteNote(id: note.id)
-                                }
+                                .help(note.linkedFilePath ?? l10n.t("单击切换，双击大窗查看/编辑", "Click to select, double-click for large window"))
                             }
-                            .help(l10n.t("单击切换，双击大窗查看/编辑", "Click to select, double-click for large window"))
+                        }
+                        .padding(.vertical, 5)
+                    }
+                    .scrollIndicators(.hidden)
+                    .onChange(of: editor.activeNoteID) { newID in
+                        if let id = newID {
+                            withAnimation(.easeOut(duration: 0.15)) {
+                                proxy.scrollTo(id, anchor: .center)
+                            }
                         }
                     }
-                    .padding(.vertical, 5)
                 }
-                .scrollIndicators(.hidden)
+
+                // Quick dropdown switcher for all open files / drafts
+                Menu {
+                    ForEach(editor.notes) { note in
+                        let isSelected = editor.activeNote?.id == note.id
+                        Button {
+                            editor.activeNoteID = note.id
+                        } label: {
+                            Text("\(isSelected ? "✓ " : "    ")\(note.title)  (\(note.lineCount)行)")
+                        }
+                    }
+                    Divider()
+                    Button(l10n.t("打开本地已有文件…", "Open Existing File…")) {
+                        editor.openFilePanel(initialDirectory: store.currentURL)
+                    }
+                    Button(l10n.t("新建空白文本", "New Blank Note")) {
+                        _ = editor.createBlankNote()
+                    }
+                } label: {
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24)
+                        .background(Color.primary.opacity(0.06))
+                        .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .frame(width: 24, height: 24)
+                .help(l10n.t("全部已打开文件 (\(editor.notes.count))", "All Open Files (\(editor.notes.count))"))
 
                 ToolSquareButton(systemName: "folder", helpText: l10n.t("打开本地已有文件…", "Open Existing File…")) {
                     editor.openFilePanel(initialDirectory: store.currentURL)
