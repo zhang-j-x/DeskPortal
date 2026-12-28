@@ -372,11 +372,11 @@ struct PortalView: View {
                 }
 
                 Menu {
-                    Button(l10n.t("在 Finder 中打开当前目录", "Open Current Folder in Finder")) {
-                        store.openCurrentInFinder()
+                    Button(l10n.t("在 Finder 中打开工作区目录", "Open Workspace Root in Finder")) {
+                        NSWorkspace.shared.open(store.workspaceRootURL)
                     }
-                    Button(l10n.t("复制当前目录路径", "Copy Folder Path")) {
-                        store.copyPath(store.currentURL)
+                    Button(l10n.t("复制工作区目录路径", "Copy Workspace Root Path")) {
+                        store.copyPath(store.workspaceRootURL)
                     }
                     Button(l10n.t("粘贴剪贴板到此目录 (⌘V)", "Paste Clipboard Here (⌘V)")) {
                         store.pasteFromClipboard()
