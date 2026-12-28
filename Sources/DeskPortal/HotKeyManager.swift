@@ -510,10 +510,10 @@ final class ScreenCaptureManager {
         Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 35_000_000)
             guard let self else { return }
-            let image = await DirectScreenCapturer.captureRegion(cocoaRect: cocoaRect)
+            let captured = await DirectScreenCapturer.captureRegion(cocoaRect: cocoaRect)
             self.isCapturing = false
-            if let img = image {
-                self.deliverCapturedImage(img, shouldPin: self.autoPinAfterCapture)
+            if let result = captured {
+                self.deliverCaptured(result, shouldPin: self.autoPinAfterCapture)
             }
         }
     }
@@ -550,67 +550,42 @@ final class ScreenCaptureManager {
         )
     }
 
-    // MARK: - Option + A Snipaste-Style Frozen-Screen Capture
+    // MARK: - Option + A Snipaste-Style Frozen-Screen Instant Capture
 
     func triggerInteractiveCapture() {
-        SnipasteOverlayController.shared.startInteractiveCapture(
-            onPin: { [weak self] img in
-                self?.deliverCapturedImage(img, shouldPin: true)
-            },
-            onCopy: { [weak self] img in
-                self?.deliverCapturedImage(img, shouldPin: false)
-            },
-            onOCR: { img in
-                OCRService.recognizeText(from: img) { result in
-                    Task { @MainActor in
-                        if case .success(let text) = result {
-                            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                            if !trimmed.isEmpty {
-                                let pb = NSPasteboard.general
-                                pb.clearContents()
-                                pb.setString(trimmed, forType: .string)
-                                ClipboardStore.shared.addText(trimmed, silentIfDuplicate: true)
-                            }
-                        }
-                    }
-                }
-            },
-            onSave: { img in
-                guard let tiff = img.tiffRepresentation,
-                      let rep = NSBitmapImageRep(data: tiff),
-                      let pngData = rep.representation(using: .png, properties: [:]) else { return }
-                let f = DateFormatter()
-                f.dateFormat = "yyyyMMdd-HHmmss"
-                let panel = NSSavePanel()
-                panel.nameFieldStringValue = "Screenshot-\(f.string(from: Date())).png"
-                panel.canCreateDirectories = true
-                panel.prompt = L10n.shared.t("保存截图", "Save Screenshot")
-                NSApp.activate(ignoringOtherApps: true)
-                if panel.runModal() == .OK, let url = panel.url {
-                    try? pngData.write(to: url)
-                }
-            }
-        )
+        SnipasteOverlayController.shared.startInteractiveCapture { [weak self] captured in
+            self?.deliverCaptured(captured, shouldPin: true)
+        }
     }
 
-    /// Directly writes the freshly captured image to pasteboard, adds to ClipboardStore, and optionally pins it.
-    /// Never reads back from pasteboard, making "previous screenshot" bugs impossible.
-    private func deliverCapturedImage(_ img: NSImage, shouldPin: Bool) {
+    /// Directly writes lossless Retina PNG to pasteboard + ClipboardStore and pins in-place with edit bar visible.
+    private func deliverCaptured(_ captured: CapturedScreenImage, shouldPin: Bool) {
         let pb = NSPasteboard.general
         pb.clearContents()
-        pb.writeObjects([img])
-        ClipboardStore.shared.addImage(img, silentIfDuplicate: false)
+        if let pngData = captured.pngData {
+            pb.setData(pngData, forType: .png)
+            ClipboardStore.shared.addPNGData(pngData, silentIfDuplicate: false)
+        } else {
+            pb.writeObjects([captured.image])
+            ClipboardStore.shared.addImage(captured.image, silentIfDuplicate: false)
+        }
 
         if shouldPin {
             let pinKey = "capture-\(UUID().uuidString)"
             ImagePreviewWindowController.shared.show(
                 key: pinKey,
                 title: L10n.shared.t("截屏贴图", "Screenshot Pin"),
-                image: img,
+                image: captured.image,
+                targetFrame: captured.screenRect,
+                showToolbarInitially: true,
                 onCopy: {
                     let p = NSPasteboard.general
                     p.clearContents()
-                    p.writeObjects([img])
+                    if let png = captured.pngData {
+                        p.setData(png, forType: .png)
+                    } else {
+                        p.writeObjects([captured.image])
+                    }
                 },
                 onRequestSave: {
                     if let latest = ClipboardStore.shared.entries.first, latest.kind == .image {

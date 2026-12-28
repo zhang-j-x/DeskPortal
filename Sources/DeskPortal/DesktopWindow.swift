@@ -581,6 +581,8 @@ final class ImagePreviewWindowController: NSObject, NSWindowDelegate {
         key: String,
         title: String? = nil,
         image: NSImage,
+        targetFrame: NSRect? = nil,
+        showToolbarInitially: Bool = false,
         onCopy: @escaping () -> Void,
         onRequestSave: (() -> Void)? = nil
     ) {
@@ -591,15 +593,23 @@ final class ImagePreviewWindowController: NSObject, NSWindowDelegate {
         }
 
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let targetW = min(max(image.size.width + 24, 380), screen.width * 0.65)
-        let targetH = min(max(image.size.height + 24, 280), screen.height * 0.68)
-
-        let offset = CGFloat((cascadeIndex % 6) * 34)
-        cascadeIndex += 1
-        let startX = min(max(screen.midX - targetW / 2 + offset - 60, screen.minX + 20), screen.maxX - targetW - 20)
-        let startY = min(max(screen.midY - targetH / 2 - offset + 40, screen.minY + 20), screen.maxY - targetH - 20)
-
-        let rect = NSRect(x: startX, y: startY, width: targetW, height: targetH)
+        let rect: NSRect
+        if let exact = targetFrame {
+            // Pin right in place where the user dragged! Keep minimum width only if too tiny for toolbar
+            let w = max(exact.width, 160)
+            let h = max(exact.height, 90)
+            let x = exact.midX - w / 2
+            let y = exact.midY - h / 2
+            rect = NSRect(x: x, y: y, width: w, height: h)
+        } else {
+            let targetW = min(max(image.size.width + 24, 380), screen.width * 0.65)
+            let targetH = min(max(image.size.height + 24, 280), screen.height * 0.68)
+            let offset = CGFloat((cascadeIndex % 6) * 34)
+            cascadeIndex += 1
+            let startX = min(max(screen.midX - targetW / 2 + offset - 60, screen.minX + 20), screen.maxX - targetW - 20)
+            let startY = min(max(screen.midY - targetH / 2 - offset + 40, screen.minY + 20), screen.maxY - targetH - 20)
+            rect = NSRect(x: startX, y: startY, width: targetW, height: targetH)
+        }
 
         let p = ZoomableImagePanel(
             contentRect: rect,
@@ -621,10 +631,15 @@ final class ImagePreviewWindowController: NSObject, NSWindowDelegate {
         let view = ImagePreviewContentView(
             image: image,
             title: title ?? "贴图",
+            showToolbarInitially: showToolbarInitially,
             onCopyRendered: { rendered in
                 let pb = NSPasteboard.general
                 pb.clearContents()
-                pb.writeObjects([rendered])
+                if let pngData = Self.losslessPNGData(from: rendered) {
+                    pb.setData(pngData, forType: .png)
+                } else {
+                    pb.writeObjects([rendered])
+                }
             },
             onSaveRendered: { rendered in
                 Self.saveRenderedImageWithPanel(rendered, suggestedTitle: title ?? "标注截图")
@@ -667,10 +682,22 @@ final class ImagePreviewWindowController: NSObject, NSWindowDelegate {
         )
     }
 
-    private static func saveRenderedImageWithPanel(_ image: NSImage, suggestedTitle: String) {
+    private static func losslessPNGData(from image: NSImage) -> Data? {
+        if let rep = image.representations.compactMap({ $0 as? NSBitmapImageRep }).max(by: { $0.pixelsWide < $1.pixelsWide }),
+           let data = rep.representation(using: .png, properties: [:]) {
+            return data
+        }
+        if let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+           let data = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) {
+            return data
+        }
         guard let tiff = image.tiffRepresentation,
-              let rep = NSBitmapImageRep(data: tiff),
-              let pngData = rep.representation(using: .png, properties: [:]) else { return }
+              let rep = NSBitmapImageRep(data: tiff) else { return nil }
+        return rep.representation(using: .png, properties: [:])
+    }
+
+    private static func saveRenderedImageWithPanel(_ image: NSImage, suggestedTitle: String) {
+        guard let pngData = losslessPNGData(from: image) else { return }
 
         let f = DateFormatter()
         f.dateFormat = "yyyyMMdd-HHmmss"
@@ -696,6 +723,7 @@ final class ImagePreviewWindowController: NSObject, NSWindowDelegate {
 private struct ImagePreviewContentView: View {
     let image: NSImage
     let title: String
+    let showToolbarInitially: Bool
     let onCopyRendered: (NSImage) -> Void
     let onSaveRendered: (NSImage) -> Void
     let onRequestQuickSaveOriginal: (() -> Void)?
@@ -705,6 +733,7 @@ private struct ImagePreviewContentView: View {
     let onClose: () -> Void
 
     @State private var isHovered: Bool = false
+    @State private var showInitialBar: Bool = false
     @State private var isGhostOpacity: Bool = false
     @State private var activeTool: AnnotationTool = .none
     @State private var annotations: [ImageAnnotation] = []
@@ -839,8 +868,8 @@ private struct ImagePreviewContentView: View {
                 )
             }
 
-            // Floating hover toolbar (auto-hides when mouse leaves for borderless Snipaste look)
-            if isHovered || activeTool != .none || pendingTextNormPoint != nil {
+            // Floating hover toolbar (shows immediately after screenshot; auto-hides when mouse leaves)
+            if isHovered || showInitialBar || activeTool != .none || pendingTextNormPoint != nil {
                 HStack(spacing: 5) {
                     Button {
                         onClose()
@@ -1020,9 +1049,13 @@ private struct ImagePreviewContentView: View {
         .onHover { hovering in
             withAnimation(.easeInOut(duration: 0.16)) {
                 isHovered = hovering
+                if !hovering {
+                    showInitialBar = false
+                }
             }
         }
         .onAppear {
+            showInitialBar = showToolbarInitially
             onBindShortcuts(
                 { performUndo() },
                 { performRedo() },
@@ -1187,8 +1220,36 @@ private struct ImagePreviewContentView: View {
         let drawnAnnotations = annotations
         let baseImage = image
 
-        return NSImage(size: size, flipped: false) { rect in
-            baseImage.draw(in: rect)
+        // Preserve full 2x/3x Retina backing resolution when compositing annotations
+        let bestRep = baseImage.representations
+            .compactMap { $0 as? NSBitmapImageRep }
+            .max(by: { $0.pixelsWide < $1.pixelsWide })
+        let pxW = max(Int(round(size.width)), bestRep?.pixelsWide ?? Int(round(size.width * 2)))
+        let pxH = max(Int(round(size.height)), bestRep?.pixelsHigh ?? Int(round(size.height * 2)))
+        let scaleX = CGFloat(pxW) / size.width
+        let scaleY = CGFloat(pxH) / size.height
+
+        guard let targetRep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: pxW,
+            pixelsHigh: pxH,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else {
+            return baseImage
+        }
+        targetRep.size = size
+
+        NSGraphicsContext.saveGraphicsState()
+        if let ctx = NSGraphicsContext(bitmapImageRep: targetRep) {
+            NSGraphicsContext.current = ctx
+            ctx.cgContext.scaleBy(x: scaleX, y: scaleY)
+            baseImage.draw(in: NSRect(origin: .zero, size: size))
 
             for ann in drawnAnnotations {
                 let p1 = NSPoint(x: ann.start.x * size.width, y: (1 - ann.start.y) * size.height)
@@ -1290,7 +1351,11 @@ private struct ImagePreviewContentView: View {
                     attrStr.draw(in: NSRect(x: textX, y: textY, width: textW, height: textH))
                 }
             }
-            return true
         }
+        NSGraphicsContext.restoreGraphicsState()
+
+        let out = NSImage(size: size)
+        out.addRepresentation(targetRep)
+        return out
     }
 }

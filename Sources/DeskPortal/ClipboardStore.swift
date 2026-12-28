@@ -145,8 +145,18 @@ final class ClipboardStore: ObservableObject {
         }
     }
 
+    func addPNGData(_ pngData: Data, silentIfDuplicate: Bool = false) {
+        lastChangeCount = NSPasteboard.general.changeCount
+        saveImageDataAsync(pngData, isAlreadyPNG: true, silentIfDuplicate: silentIfDuplicate)
+    }
+
     func addImage(_ image: NSImage, silentIfDuplicate: Bool = false) {
         lastChangeCount = NSPasteboard.general.changeCount
+        if let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil),
+           let png = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) {
+            saveImageDataAsync(png, isAlreadyPNG: true, silentIfDuplicate: silentIfDuplicate)
+            return
+        }
         guard let tiff = image.tiffRepresentation else { return }
         saveImageDataAsync(tiff, isAlreadyPNG: false, silentIfDuplicate: silentIfDuplicate)
     }
