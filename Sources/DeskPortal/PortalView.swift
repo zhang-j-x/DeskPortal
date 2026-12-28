@@ -372,76 +372,80 @@ struct PortalView: View {
                 }
 
                 Menu {
-                    Button(l10n.t("切换工作区根目录…", "Change Workspace Root…")) {
-                        store.chooseRootFolderPanel()
+                    if store.activeMode == .files {
+                        Button(l10n.t("在 Finder 中打开", "Open in Finder")) {
+                            store.openCurrentInFinder()
+                        }
+                        Button(l10n.t("复制当前目录路径", "Copy Folder Path")) {
+                            store.copyPath(store.currentURL)
+                        }
+                        Button(l10n.t("粘贴剪贴板到此目录 (⌘V)", "Paste Clipboard Here (⌘V)")) {
+                            store.pasteFromClipboard()
+                        }
+                        Menu(l10n.t("目录设置", "Folder Options")) {
+                            Toggle(l10n.t("文件夹置顶", "Folders First"), isOn: Binding(
+                                get: { store.config.foldersFirst },
+                                set: { val in store.updateConfig { $0.foldersFirst = val } }
+                            ))
+                            Toggle(l10n.t("显示隐藏文件", "Show Hidden Files"), isOn: Binding(
+                                get: { store.config.showHiddenFiles },
+                                set: { val in
+                                    store.updateConfig { $0.showHiddenFiles = val }
+                                    store.reloadFiles()
+                                }
+                            ))
+                            Divider()
+                            Button(l10n.t("切换工作区根目录…", "Change Workspace Root…")) {
+                                store.chooseRootFolderPanel()
+                            }
+                            Button(l10n.t("整理根目录散落文件到 default", "Move Loose Root Files to default")) {
+                                store.moveRootLooseItemsToDefault()
+                            }
+                        }
+                        Divider()
                     }
-                    Button(l10n.t("将根目录散落文件移入 default", "Move Loose Root Items to default")) {
-                        store.moveRootLooseItemsToDefault()
-                    }
-                    Button(l10n.t("在 Finder 中打开当前目录", "Open Current Folder in Finder")) {
-                        store.openCurrentInFinder()
-                    }
-                    Button(l10n.t("复制当前目录路径", "Copy Current Folder Path")) {
-                        store.copyPath(store.currentURL)
-                    }
-                    Button(l10n.t("新建文件夹…", "New Folder…")) {
-                        newFolderName = ""
-                        showNewFolderSheet = true
-                    }
-                    Button(l10n.t("粘贴剪贴板内容到此目录 (⌘V)", "Paste Clipboard as File (⌘V)")) {
-                        store.pasteFromClipboard()
-                    }
-                    Divider()
-                    Menu(l10n.t("外观主题", "Theme")) {
-                        ForEach(PortalTheme.allCases) { theme in
-                            Button(store.config.theme == theme ? "✓ \(theme.localizedName)" : theme.localizedName) {
-                                store.updateConfig { $0.theme = theme }
+
+                    Menu(l10n.t("外观与语言", "Appearance & Language")) {
+                        Menu(l10n.t("外观主题", "Theme")) {
+                            ForEach(PortalTheme.allCases) { theme in
+                                Button(store.config.theme == theme ? "✓ \(theme.localizedName)" : theme.localizedName) {
+                                    store.updateConfig { $0.theme = theme }
+                                }
+                            }
+                        }
+                        Menu(l10n.t("窗口不透明度", "Opacity")) {
+                            Button(opacityLabel(1.0, title: "100%")) {
+                                store.updateConfig { $0.opacityLevel = 1.0 }
+                            }
+                            Button(opacityLabel(0.94, title: "94%")) {
+                                store.updateConfig { $0.opacityLevel = 0.94 }
+                            }
+                            Button(opacityLabel(0.84, title: "84%")) {
+                                store.updateConfig { $0.opacityLevel = 0.84 }
+                            }
+                            Button(opacityLabel(0.74, title: "74%")) {
+                                store.updateConfig { $0.opacityLevel = 0.74 }
+                            }
+                        }
+                        Menu(l10n.t("语言 / Language", "Language / 语言")) {
+                            ForEach(AppLanguage.allCases) { lang in
+                                Button(l10n.language == lang ? "✓ \(lang.displayName)" : lang.displayName) {
+                                    l10n.language = lang
+                                }
                             }
                         }
                     }
-                    Menu(l10n.t("语言 / Language", "Language / 语言")) {
-                        ForEach(AppLanguage.allCases) { lang in
-                            Button(l10n.language == lang ? "✓ \(lang.displayName)" : lang.displayName) {
-                                l10n.language = lang
-                            }
-                        }
+
+                    Button(l10n.t("快捷键设置…", "Shortcut Settings…")) {
+                        ShortcutSettingsWindowController.shared.show()
                     }
-                    Menu(l10n.t("窗口不透明度", "Opacity")) {
-                        Button(opacityLabel(1.0, title: "100%")) {
-                            store.updateConfig { $0.opacityLevel = 1.0 }
-                        }
-                        Button(opacityLabel(0.94, title: "94%")) {
-                            store.updateConfig { $0.opacityLevel = 0.94 }
-                        }
-                        Button(opacityLabel(0.84, title: "84%")) {
-                            store.updateConfig { $0.opacityLevel = 0.84 }
-                        }
-                        Button(opacityLabel(0.74, title: "74%")) {
-                            store.updateConfig { $0.opacityLevel = 0.74 }
-                        }
-                    }
-                    Toggle(l10n.t("置顶悬浮（覆盖其他应用）", "Float Above Other Apps"), isOn: Binding(
-                        get: { store.config.pinMode == .floating },
-                        set: { isFloating in
-                            store.updateConfig { $0.pinMode = isFloating ? .floating : .desktop }
-                        }
-                    ))
-                    Toggle(l10n.t("文件夹置顶", "Folders First"), isOn: Binding(
-                        get: { store.config.foldersFirst },
-                        set: { val in store.updateConfig { $0.foldersFirst = val } }
-                    ))
-                    Toggle(l10n.t("显示隐藏文件", "Show Hidden Files"), isOn: Binding(
-                        get: { store.config.showHiddenFiles },
-                        set: { val in
-                            store.updateConfig { $0.showHiddenFiles = val }
-                            store.reloadFiles()
-                        }
-                    ))
+
                     Divider()
-                    Button(l10n.t("新建另一个桌面映射区", "New Desktop Portal")) {
+
+                    Button(l10n.t("新建桌面门户", "New Desktop Portal")) {
                         PortalWindowManager.shared.createNewPortal()
                     }
-                    Button(l10n.t("移除此映射区", "Close This Portal"), role: .destructive) {
+                    Button(l10n.t("关闭此门户", "Close This Portal"), role: .destructive) {
                         onClosePortal()
                     }
                 } label: {
