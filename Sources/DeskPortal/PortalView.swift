@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
+import DeskPortalCore
 
 struct PortalView: View {
     @ObservedObject var store: FolderStore
@@ -1710,7 +1711,7 @@ struct PortalView: View {
             }
         }
         .onDrag {
-            NSItemProvider(contentsOf: item.url) ?? NSItemProvider(object: item.url as NSURL)
+            FileDragItemProvider.make(for: item.url)
         }
         .contextMenu {
             itemContextMenu(item)
@@ -1762,7 +1763,7 @@ struct PortalView: View {
             store.selectedItemIDs = [item.id]
         }
         .onDrag {
-            NSItemProvider(contentsOf: item.url) ?? NSItemProvider(object: item.url as NSURL)
+            FileDragItemProvider.make(for: item.url)
         }
         .contextMenu {
             itemContextMenu(item)

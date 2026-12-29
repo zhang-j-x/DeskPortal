@@ -1,4 +1,5 @@
 import XCTest
+import UniformTypeIdentifiers
 @testable import DeskPortalCore
 
 final class DeskPortalCoreTests: XCTestCase {
@@ -105,5 +106,40 @@ final class DeskPortalCoreTests: XCTestCase {
         XCTAssertEqual(rows.filter { $0.kind == .removed }.count, 1)
         XCTAssertEqual(rows.filter { $0.kind == .added }.count, 1)
         XCTAssertEqual(rows.filter { $0.kind == .unchanged }.count, 2)
+    }
+
+    // MARK: - FileDragItemProvider Tests
+
+    func testFileDragItemProviderPreservesFilenameAndFileURLOnly() {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DeskPortalDragTest-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let mdFile = tempDir.appendingPathComponent("规则引擎 数据梳理.md")
+        try? "# 测试".write(to: mdFile, atomically: true, encoding: .utf8)
+
+        let fileProvider = FileDragItemProvider.make(for: mdFile)
+        XCTAssertEqual(fileProvider.registeredTypeIdentifiers, [UTType.fileURL.identifier])
+        XCTAssertEqual(fileProvider.suggestedName, "规则引擎 数据梳理.md")
+        XCTAssertTrue(fileProvider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier))
+
+        let exp = expectation(description: "load fileURL from drag provider")
+        fileProvider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, error in
+            XCTAssertNil(error)
+            let resolved: URL?
+            if let data = item as? Data {
+                resolved = URL(dataRepresentation: data, relativeTo: nil)
+            } else {
+                resolved = item as? URL
+            }
+            XCTAssertEqual(resolved?.standardizedFileURL.path, mdFile.standardizedFileURL.path)
+            exp.fulfill()
+        }
+        wait(for: [exp], timeout: 3.0)
+
+        let dirProvider = FileDragItemProvider.make(for: tempDir)
+        XCTAssertEqual(dirProvider.registeredTypeIdentifiers, [UTType.fileURL.identifier])
+        XCTAssertEqual(dirProvider.suggestedName, tempDir.lastPathComponent)
     }
 }

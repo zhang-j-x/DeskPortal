@@ -1,4 +1,5 @@
 import Foundation
+import UniformTypeIdentifiers
 
 // MARK: - Path Safety Validator
 
@@ -306,5 +307,25 @@ public enum TextDiffEngine {
             i = j
         }
         return result
+    }
+}
+
+// MARK: - Drag & Drop File Item Provider
+
+public enum FileDragItemProvider {
+    /// Creates an `NSItemProvider` that exposes a local file or directory strictly via
+    /// `UTType.fileURL` with `suggestedName` preserved.
+    ///
+    /// Using `NSItemProvider(contentsOf:)` registers the content UTI (e.g. `net.daringfireball.markdown`)
+    /// ahead of `public.file-url` with `suggestedName == nil`, causing Finder/Desktop drops to rename
+    /// files to localized type descriptions such as `"Markdown 文本文件.md"`.
+    public static func make(for url: URL) -> NSItemProvider {
+        let standardized = url.standardizedFileURL
+        let provider = NSItemProvider(
+            item: standardized as NSURL,
+            typeIdentifier: UTType.fileURL.identifier
+        )
+        provider.suggestedName = standardized.lastPathComponent
+        return provider
     }
 }
