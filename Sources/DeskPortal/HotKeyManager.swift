@@ -695,7 +695,7 @@ final class ScreenCaptureManager {
                 title: L10n.shared.t("截屏贴图", "Screenshot Pin"),
                 image: captured.image,
                 targetFrame: captured.screenRect,
-                showToolbarInitially: true,
+                showToolbarInitially: false,
                 onCopy: {
                     let p = NSPasteboard.general
                     p.clearContents()

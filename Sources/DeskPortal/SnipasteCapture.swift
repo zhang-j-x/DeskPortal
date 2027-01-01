@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import SwiftUI
 import QuartzCore
 import ScreenCaptureKit
 
@@ -76,7 +77,7 @@ enum DirectScreenCapturer {
             let config = SCStreamConfiguration()
             let scale = screen.backingScaleFactor
             config.showsCursor = false
-            config.scalesToFit = false
+            config.scalesToFit = true
             config.captureResolution = .best
             config.pixelFormat = kCVPixelFormatType_32BGRA
 
@@ -89,6 +90,7 @@ enum DirectScreenCapturer {
                 config.width = max(1, Int(round(clampedW * scale)))
                 config.height = max(1, Int(round(clampedH * scale)))
             } else {
+                config.sourceRect = CGRect(x: 0, y: 0, width: scDisplay.width, height: scDisplay.height)
                 config.width = max(1, Int(round(screen.frame.width * scale)))
                 config.height = max(1, Int(round(screen.frame.height * scale)))
             }
@@ -142,13 +144,124 @@ enum DirectScreenCapturer {
 private final class SnipasteOverlayWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
+
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+
+    var onUndoAction: (() -> Void)?
+    var onRedoAction: (() -> Void)?
+    var onCopyAction: (() -> Void)?
+    var onSaveAction: (() -> Void)?
+
+    private var isEditingText: Bool {
+        firstResponder is NSTextView
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if let key = event.charactersIgnoringModifiers?.lowercased() {
+            if isEditingText {
+                if flags == .command {
+                    switch key {
+                    case "v": if NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: self) { return true }
+                    case "c": if NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: self) { return true }
+                    case "x": if NSApp.sendAction(#selector(NSText.cut(_:)), to: nil, from: self) { return true }
+                    case "a": if NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: self) { return true }
+                    case "z": if NSApp.sendAction(Selector(("undo:")), to: nil, from: self) { return true }
+                    default: break
+                    }
+                } else if flags == [.command, .shift] && key == "z" {
+                    if NSApp.sendAction(Selector(("redo:")), to: nil, from: self) { return true }
+                }
+            } else {
+                if flags == .command && key == "z" {
+                    onUndoAction?()
+                    return true
+                }
+                if flags == [.command, .shift] && key == "z" {
+                    onRedoAction?()
+                    return true
+                }
+                if flags == .command && key == "c" {
+                    onCopyAction?()
+                    return true
+                }
+                if flags == .command && key == "s" {
+                    onSaveAction?()
+                    return true
+                }
+            }
+        }
+        return super.performKeyEquivalent(with: event)
+    }
 }
 
 private enum SelectionHandle: CaseIterable {
     case topLeft, top, topRight, right, bottomRight, bottom, bottomLeft, left, move
 }
 
-private final class SnipasteOverlayView: NSView {
+private struct OverlayAnnotation {
+    let tool: AnnotationTool
+    /// Coordinates in `SnipasteOverlayView` bounds (Cocoa bottom-left origin)
+    var start: NSPoint
+    var end: NSPoint
+    var points: [NSPoint] = []
+    var color: AnnotationColor
+    var strokeSize: AnnotationStrokeSize
+    var arrowStyle: ArrowStyle = .filled
+    var text: String = ""
+    var stepNumber: Int = 0
+
+    func toImageAnnotation(in rect: NSRect) -> ImageAnnotation {
+        func norm(_ pt: NSPoint) -> CGPoint {
+            CGPoint(
+                x: (pt.x - rect.minX) / max(rect.width, 1),
+                y: 1.0 - (pt.y - rect.minY) / max(rect.height, 1)
+            )
+        }
+        return ImageAnnotation(
+            tool: tool,
+            start: norm(start),
+            end: norm(end),
+            points: points.map(norm),
+            color: color,
+            strokeSize: strokeSize,
+            arrowStyle: arrowStyle,
+            text: text,
+            stepNumber: stepNumber
+        )
+    }
+}
+
+private final class CaptureAnnotationCanvasView: NSView {
+    var selectionRect: NSRect = .zero
+    var annotations: [OverlayAnnotation] = []
+    var draftAnnotation: OverlayAnnotation?
+
+    override var isOpaque: Bool { false }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard selectionRect.width > 1, selectionRect.height > 1 else { return }
+        guard !annotations.isEmpty || draftAnnotation != nil else { return }
+        guard let ctx = NSGraphicsContext.current else { return }
+        ctx.saveGraphicsState()
+        NSBezierPath(rect: selectionRect).addClip()
+        for ann in annotations {
+            AnnotationCompositor.draw(ann.toImageAnnotation(in: selectionRect), in: selectionRect)
+        }
+        if let draft = draftAnnotation {
+            AnnotationCompositor.draw(draft.toImageAnnotation(in: selectionRect), in: selectionRect)
+        }
+        ctx.restoreGraphicsState()
+    }
+}
+
+private final class SnipasteOverlayView: NSView, NSTextFieldDelegate {
     let frozenImage: CGImage
     let screenFrame: NSRect
     let screenScale: CGFloat
@@ -165,6 +278,7 @@ private final class SnipasteOverlayView: NSView {
     private let borderLayer = CAShapeLayer()
     private let handlesLayer = CAShapeLayer()
     private let crosshairLayer = CAShapeLayer()
+    private let annotationCanvas = CaptureAnnotationCanvasView()
 
     private let sizeBadge: NSTextField = {
         let tf = NSTextField(labelWithString: "")
@@ -193,13 +307,29 @@ private final class SnipasteOverlayView: NSView {
         return tf
     }()
 
-    private let actionBar = NSVisualEffectView()
+    private let actionBarContainer = CaptureActionBarView()
+    private let toolbarState = CaptureToolbarState()
+    private var toolbarHosting: NSHostingView<CaptureOverlayToolbarView>?
+
     private var selectionRect: NSRect = .zero
     private var isCreatingSelection: Bool = false
     private var activeHandle: SelectionHandle?
     private var dragOriginPoint: NSPoint = .zero
     private var dragOriginRect: NSRect = .zero
     private var trackingAreaRef: NSTrackingArea?
+
+    // Live in-overlay annotation state
+    private var annotations: [OverlayAnnotation] = []
+    private var redoStack: [OverlayAnnotation] = []
+    private var draftAnnotation: OverlayAnnotation?
+    private var isDrawingAnnotation: Bool = false
+    private var drawStartPoint: NSPoint = .zero
+    private var inlineTextField: NSTextField?
+    private var inlineTextAnchor: NSPoint?
+
+    private var nextStepNumber: Int {
+        (annotations.compactMap { $0.tool == .step ? $0.stepNumber : nil }.max() ?? 0) + 1
+    }
 
     init(frame: NSRect, screenFrame: NSRect, frozenImage: CGImage, screenScale: CGFloat) {
         self.screenFrame = screenFrame
@@ -217,6 +347,18 @@ private final class SnipasteOverlayView: NSView {
     }
 
     override var acceptsFirstResponder: Bool { true }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        bgLayer.frame = bounds
+        dimLayer.frame = bounds
+        crosshairLayer.frame = bounds
+        borderLayer.frame = bounds
+        handlesLayer.frame = bounds
+        CATransaction.commit()
+    }
 
     private func setupLayers() {
         guard let root = layer else { return }
@@ -251,6 +393,10 @@ private final class SnipasteOverlayView: NSView {
         handlesLayer.lineWidth = 1.4
         root.addSublayer(handlesLayer)
 
+        annotationCanvas.frame = bounds
+        annotationCanvas.autoresizingMask = [.width, .height]
+        addSubview(annotationCanvas)
+
         addSubview(sizeBadge)
         addSubview(hintBadge)
     }
@@ -258,8 +404,8 @@ private final class SnipasteOverlayView: NSView {
     private func setupHintBadge() {
         let t = L10n.shared.t
         hintBadge.stringValue = t(
-            "  拖拽框选（松手后可微调或空白处重拖）· 回车/双击贴图 · ⌘C 复制 · 右键/Esc 取消  ",
-            "  Drag to select (adjust or re-drag outside) · Enter/Double-click Pin · ⌘C Copy · Esc Cancel  "
+            "  拖拽框选后可直接标注 · 回车/⌘C 复制 · ⌘Z 撤销 · 右键/Esc 取消  ",
+            "  Drag to select & annotate directly · Enter/⌘C Copy · ⌘Z Undo · Esc Cancel  "
         )
         hintBadge.sizeToFit()
         let w = hintBadge.frame.width + 12
@@ -268,64 +414,52 @@ private final class SnipasteOverlayView: NSView {
     }
 
     private func setupActionBar() {
-        actionBar.material = .hudWindow
-        actionBar.blendingMode = .withinWindow
-        actionBar.state = .active
-        actionBar.wantsLayer = true
-        actionBar.layer?.cornerRadius = 9
-        actionBar.layer?.masksToBounds = true
-        actionBar.layer?.borderWidth = 0.8
-        actionBar.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
-        actionBar.isHidden = true
+        actionBarContainer.wantsLayer = true
+        actionBarContainer.layer?.backgroundColor = NSColor.clear.cgColor
+        actionBarContainer.isHidden = true
 
-        let t = L10n.shared.t
-        let stack = NSStackView()
-        stack.orientation = .horizontal
-        stack.spacing = 6
-        stack.edgeInsets = NSEdgeInsets(top: 5, left: 8, bottom: 5, right: 8)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-
-        let pinBtn = makeToolbarButton(title: t("贴图/标注", "Pin & Edit"), symbol: "pin.fill", primary: true, action: #selector(handlePinButton))
-        let copyBtn = makeToolbarButton(title: t("复制", "Copy"), symbol: "doc.on.doc", primary: false, action: #selector(handleCopyButton))
-        let ocrBtn = makeToolbarButton(title: "OCR", symbol: "text.viewfinder", primary: false, action: #selector(handleOCRButton))
-        let saveBtn = makeToolbarButton(title: t("保存", "Save"), symbol: "square.and.arrow.down", primary: false, action: #selector(handleSaveButton))
-        let cancelBtn = makeToolbarButton(title: "", symbol: "xmark", primary: false, action: #selector(handleCancelButton))
-
-        for btn in [pinBtn, copyBtn, ocrBtn, saveBtn, cancelBtn] {
-            stack.addArrangedSubview(btn)
+        toolbarState.onToolSelected = { [weak self] tool in
+            guard let self else { return }
+            if self.inlineTextField != nil && tool != .text {
+                self.commitInlineText()
+            }
+            let next: AnnotationTool = (self.toolbarState.activeTool == tool) ? .none : tool
+            self.toolbarState.activeTool = next
+            self.updateVisualLayers(showHandles: next == .none)
+            self.positionActionBar()
         }
-        actionBar.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: actionBar.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: actionBar.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: actionBar.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: actionBar.bottomAnchor)
-        ])
-        addSubview(actionBar)
-    }
+        toolbarState.onStyleChanged = { [weak self] in
+            self?.refreshInlineTextFieldStyle()
+        }
+        toolbarState.onUndo = { [weak self] in self?.performUndo() }
+        toolbarState.onRedo = { [weak self] in self?.performRedo() }
+        toolbarState.onClear = { [weak self] in self?.clearAnnotations() }
+        toolbarState.onPin = { [weak self] in self?.handlePinButton() }
+        toolbarState.onOCR = { [weak self] in self?.handleOCRButton() }
+        toolbarState.onSave = { [weak self] in self?.handleSaveButton() }
+        toolbarState.onCancel = { [weak self] in self?.handleCancelButton() }
+        toolbarState.onCopy = { [weak self] in self?.handleCopyButton() }
+        toolbarState.onMeasuredSizeChanged = { [weak self] in
+            DispatchQueue.main.async {
+                guard let self, !self.actionBarContainer.isHidden else { return }
+                self.positionActionBar()
+            }
+        }
 
-    private func makeToolbarButton(title: String, symbol: String, primary: Bool, action: Selector) -> NSButton {
-        let btn = NSButton(frame: .zero)
-        btn.title = title
-        btn.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-        btn.imagePosition = title.isEmpty ? .imageOnly : .imageLeading
-        btn.bezelStyle = .rounded
-        btn.isBordered = false
-        btn.wantsLayer = true
-        btn.layer?.cornerRadius = 6
-        btn.layer?.backgroundColor = primary
-            ? NSColor.systemBlue.cgColor
-            : NSColor.white.withAlphaComponent(0.14).cgColor
-        btn.contentTintColor = .white
-        btn.font = NSFont.systemFont(ofSize: 11.5, weight: primary ? .semibold : .medium)
-        btn.target = self
-        btn.action = action
-        btn.translatesAutoresizingMaskIntoConstraints = false
+        let hosting = FirstMouseHostingView(rootView: CaptureOverlayToolbarView(state: toolbarState))
+        hosting.sizingOptions = []
+        hosting.wantsLayer = true
+        hosting.layer?.backgroundColor = NSColor.clear.cgColor
+        hosting.translatesAutoresizingMaskIntoConstraints = false
+        actionBarContainer.addSubview(hosting)
         NSLayoutConstraint.activate([
-            btn.heightAnchor.constraint(equalToConstant: 26),
-            btn.widthAnchor.constraint(greaterThanOrEqualToConstant: title.isEmpty ? 26 : 60)
+            hosting.leadingAnchor.constraint(equalTo: actionBarContainer.leadingAnchor),
+            hosting.trailingAnchor.constraint(equalTo: actionBarContainer.trailingAnchor),
+            hosting.topAnchor.constraint(equalTo: actionBarContainer.topAnchor),
+            hosting.bottomAnchor.constraint(equalTo: actionBarContainer.bottomAnchor)
         ])
-        return btn
+        self.toolbarHosting = hosting
+        addSubview(actionBarContainer)
     }
 
     override func updateTrackingAreas() {
@@ -357,6 +491,10 @@ private final class SnipasteOverlayView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        if inlineTextField != nil {
+            cancelInlineText()
+            return
+        }
         onCancel?()
     }
 
@@ -365,31 +503,124 @@ private final class SnipasteOverlayView: NSView {
         hintBadge.isHidden = true
         crosshairLayer.path = nil
 
+        // If typing inline text and clicking elsewhere, commit it first
+        if let tf = inlineTextField {
+            if tf.frame.contains(pt) {
+                return
+            }
+            commitInlineText()
+        }
+
+        // Direct in-overlay annotation mode when a drawing tool is active
+        let tool = toolbarState.activeTool
+        if tool != .none && selectionRect.width >= 6 && selectionRect.height >= 6 {
+            guard selectionRect.contains(pt) else { return }
+            switch tool {
+            case .rect, .ellipse, .arrow, .mosaic:
+                isDrawingAnnotation = true
+                drawStartPoint = pt
+                draftAnnotation = nil
+            case .pen, .highlighter:
+                isDrawingAnnotation = true
+                drawStartPoint = pt
+                draftAnnotation = OverlayAnnotation(
+                    tool: tool,
+                    start: pt,
+                    end: pt,
+                    points: [pt],
+                    color: toolbarState.selectedColor,
+                    strokeSize: toolbarState.selectedStroke
+                )
+                redrawAnnotations()
+            case .step:
+                let ann = OverlayAnnotation(
+                    tool: .step,
+                    start: pt,
+                    end: pt,
+                    color: toolbarState.selectedColor,
+                    strokeSize: toolbarState.selectedStroke,
+                    stepNumber: nextStepNumber
+                )
+                appendAnnotation(ann)
+            case .text:
+                beginInlineText(at: pt)
+            case .none:
+                break
+            }
+            return
+        }
+
         if selectionRect.width >= 6 && selectionRect.height >= 6 {
             if event.clickCount == 2 && selectionRect.contains(pt) {
-                handlePinButton()
+                handleCopyButton()
                 return
             }
             if let handle = hitTestHandle(at: pt) {
                 activeHandle = handle
                 dragOriginPoint = pt
                 dragOriginRect = selectionRect
-                actionBar.isHidden = true
+                actionBarContainer.isHidden = true
                 return
             }
         }
 
         // Clicking/dragging outside an existing selection starts a brand-new selection (Snipaste behavior)
+        annotations.removeAll()
+        redoStack.removeAll()
+        draftAnnotation = nil
+        syncAnnotationCounts()
+        redrawAnnotations()
+
         isCreatingSelection = true
         activeHandle = nil
         dragOriginPoint = pt
         selectionRect = NSRect(origin: pt, size: .zero)
-        actionBar.isHidden = true
+        actionBarContainer.isHidden = true
         updateVisualLayers(showHandles: false)
     }
 
     override func mouseDragged(with event: NSEvent) {
         let pt = clampedToBounds(convert(event.locationInWindow, from: nil))
+
+        if isDrawingAnnotation {
+            let clamped = NSPoint(
+                x: max(selectionRect.minX, min(selectionRect.maxX, pt.x)),
+                y: max(selectionRect.minY, min(selectionRect.maxY, pt.y))
+            )
+            let tool = toolbarState.activeTool
+            switch tool {
+            case .rect, .ellipse, .arrow, .mosaic:
+                guard hypot(clamped.x - drawStartPoint.x, clamped.y - drawStartPoint.y) >= 2 else { return }
+                draftAnnotation = OverlayAnnotation(
+                    tool: tool,
+                    start: drawStartPoint,
+                    end: clamped,
+                    color: toolbarState.selectedColor,
+                    strokeSize: toolbarState.selectedStroke,
+                    arrowStyle: toolbarState.selectedArrowStyle
+                )
+                redrawAnnotations()
+            case .pen, .highlighter:
+                if var existing = draftAnnotation {
+                    if let last = existing.points.last {
+                        if hypot(clamped.x - last.x, clamped.y - last.y) >= 1.5 {
+                            existing.points.append(clamped)
+                            existing.end = clamped
+                            draftAnnotation = existing
+                            redrawAnnotations()
+                        }
+                    } else {
+                        existing.points.append(clamped)
+                        existing.end = clamped
+                        draftAnnotation = existing
+                        redrawAnnotations()
+                    }
+                }
+            default:
+                break
+            }
+            return
+        }
 
         if isCreatingSelection {
             selectionRect = NSRect(
@@ -446,43 +677,204 @@ private final class SnipasteOverlayView: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if isDrawingAnnotation {
+            isDrawingAnnotation = false
+            if let draft = draftAnnotation {
+                appendAnnotation(draft)
+                draftAnnotation = nil
+                redrawAnnotations()
+            }
+            return
+        }
+
         isCreatingSelection = false
         activeHandle = nil
 
         if selectionRect.width < 6 || selectionRect.height < 6 {
             selectionRect = .zero
-            actionBar.isHidden = true
+            actionBarContainer.isHidden = true
             updateVisualLayers(showHandles: false)
             return
         }
 
-        updateVisualLayers(showHandles: true)
+        updateVisualLayers(showHandles: toolbarState.activeTool == .none)
+        actionBarContainer.isHidden = false
         positionActionBar()
-        actionBar.isHidden = false
     }
 
     override func keyDown(with event: NSEvent) {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if event.keyCode == 53 { // Esc
+            if inlineTextField != nil {
+                cancelInlineText()
+                return
+            }
             onCancel?()
             return
         }
-        if event.keyCode == 36 || event.keyCode == 76 || event.keyCode == 49 { // Return / Enter / Space
+        if event.keyCode == 36 || event.keyCode == 76 { // Return / Enter
+            if inlineTextField != nil {
+                commitInlineText()
+                return
+            }
             if selectionRect.width >= 6, selectionRect.height >= 6 {
-                handlePinButton()
+                handleCopyButton()
             }
             return
         }
-        if let key = event.charactersIgnoringModifiers?.lowercased(), flags == .command {
-            if key == "c", selectionRect.width >= 6, selectionRect.height >= 6 {
+        if let key = event.charactersIgnoringModifiers?.lowercased() {
+            if flags == .command && key == "z" {
+                performUndo()
+                return
+            }
+            if flags == [.command, .shift] && key == "z" {
+                performRedo()
+                return
+            }
+            if flags == .command && key == "c", selectionRect.width >= 6, selectionRect.height >= 6 {
                 handleCopyButton()
                 return
             }
-            if key == "s", selectionRect.width >= 6, selectionRect.height >= 6 {
+            if flags == .command && key == "s", selectionRect.width >= 6, selectionRect.height >= 6 {
                 handleSaveButton()
                 return
             }
         }
+    }
+
+    // MARK: - Inline Text Annotation
+
+    private func beginInlineText(at pt: NSPoint) {
+        commitInlineText()
+        let tf = NSTextField(frame: .zero)
+        tf.placeholderString = L10n.shared.t("输入文字，回车确认…", "Type text, Enter…")
+        tf.isBordered = false
+        tf.drawsBackground = false
+        tf.focusRingType = .none
+        tf.delegate = self
+        tf.wantsLayer = true
+        tf.layer?.cornerRadius = 4
+        tf.layer?.borderWidth = 1
+        tf.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.20).cgColor
+
+        let fontSize = toolbarState.selectedStroke.fontSize
+        tf.font = NSFont.systemFont(ofSize: fontSize, weight: .bold)
+        tf.textColor = toolbarState.selectedColor.nsColor
+        tf.layer?.borderColor = toolbarState.selectedColor.nsColor.withAlphaComponent(0.85).cgColor
+
+        let fieldW: CGFloat = min(max(160, selectionRect.width * 0.5), max(120, selectionRect.width - 12))
+        let fieldH: CGFloat = ceil(fontSize * 1.45) + 6
+        let fx = min(max(pt.x - fieldW / 2, selectionRect.minX + 4), max(selectionRect.minX + 4, selectionRect.maxX - fieldW - 4))
+        let fy = min(max(pt.y - fieldH / 2, selectionRect.minY + 4), max(selectionRect.minY + 4, selectionRect.maxY - fieldH - 4))
+        tf.frame = NSRect(x: fx, y: fy, width: fieldW, height: fieldH)
+
+        addSubview(tf, positioned: .below, relativeTo: actionBarContainer)
+        inlineTextField = tf
+        inlineTextAnchor = NSPoint(x: fx + fieldW / 2, y: fy + fieldH / 2)
+        window?.makeFirstResponder(tf)
+    }
+
+    private func refreshInlineTextFieldStyle() {
+        guard let tf = inlineTextField else { return }
+        let fontSize = toolbarState.selectedStroke.fontSize
+        tf.font = NSFont.systemFont(ofSize: fontSize, weight: .bold)
+        tf.textColor = toolbarState.selectedColor.nsColor
+        tf.layer?.borderColor = toolbarState.selectedColor.nsColor.withAlphaComponent(0.85).cgColor
+        var f = tf.frame
+        f.size.height = ceil(fontSize * 1.45) + 6
+        tf.frame = f
+    }
+
+    private func commitInlineText() {
+        guard let tf = inlineTextField else { return }
+        let trimmed = tf.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let anchor = inlineTextAnchor ?? NSPoint(x: tf.frame.midX, y: tf.frame.midY)
+        tf.delegate = nil
+        tf.removeFromSuperview()
+        inlineTextField = nil
+        inlineTextAnchor = nil
+        window?.makeFirstResponder(self)
+
+        guard !trimmed.isEmpty else { return }
+        appendAnnotation(
+            OverlayAnnotation(
+                tool: .text,
+                start: anchor,
+                end: anchor,
+                color: toolbarState.selectedColor,
+                strokeSize: toolbarState.selectedStroke,
+                text: trimmed
+            )
+        )
+    }
+
+    private func cancelInlineText() {
+        guard let tf = inlineTextField else { return }
+        tf.delegate = nil
+        tf.removeFromSuperview()
+        inlineTextField = nil
+        inlineTextAnchor = nil
+        window?.makeFirstResponder(self)
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            commitInlineText()
+            return true
+        }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            cancelInlineText()
+            return true
+        }
+        return false
+    }
+
+    // MARK: - Annotation History Helpers
+
+    private func appendAnnotation(_ ann: OverlayAnnotation) {
+        annotations.append(ann)
+        redoStack.removeAll()
+        syncAnnotationCounts()
+        redrawAnnotations()
+    }
+
+    func performUndo() {
+        if inlineTextField != nil {
+            cancelInlineText()
+            return
+        }
+        guard let last = annotations.popLast() else { return }
+        redoStack.append(last)
+        syncAnnotationCounts()
+        redrawAnnotations()
+    }
+
+    func performRedo() {
+        guard let restored = redoStack.popLast() else { return }
+        annotations.append(restored)
+        syncAnnotationCounts()
+        redrawAnnotations()
+    }
+
+    private func clearAnnotations() {
+        cancelInlineText()
+        annotations.removeAll()
+        redoStack.removeAll()
+        draftAnnotation = nil
+        syncAnnotationCounts()
+        redrawAnnotations()
+    }
+
+    private func syncAnnotationCounts() {
+        toolbarState.hasAnnotations = !annotations.isEmpty
+        toolbarState.hasRedo = !redoStack.isEmpty
+    }
+
+    private func redrawAnnotations() {
+        annotationCanvas.selectionRect = selectionRect
+        annotationCanvas.annotations = annotations
+        annotationCanvas.draftAnnotation = draftAnnotation
+        annotationCanvas.needsDisplay = true
     }
 
     private func updateCrosshair(at pt: NSPoint) {
@@ -523,6 +915,7 @@ private final class SnipasteOverlayView: NSView {
         }
 
         CATransaction.commit()
+        redrawAnnotations()
         updateSizeBadge()
     }
 
@@ -550,19 +943,49 @@ private final class SnipasteOverlayView: NSView {
     }
 
     private func positionActionBar() {
-        actionBar.layoutSubtreeIfNeeded()
-        let size = actionBar.fittingSize
-        let bw = max(size.width, 320)
-        let bh = max(size.height, 36)
-        var bx = selectionRect.maxX - bw
-        if bx < 10 { bx = max(10, selectionRect.minX) }
-        if bx + bw > bounds.width - 10 { bx = bounds.width - bw - 10 }
+        let bottomSafeMargin: CGFloat = {
+            if let screen = NSScreen.screens.first(where: { $0.frame == screenFrame }) ?? NSScreen.main {
+                return max(10, screen.visibleFrame.minY - screenFrame.minY + 6)
+            }
+            return 10
+        }()
+        let topSafeMargin: CGFloat = {
+            if let screen = NSScreen.screens.first(where: { $0.frame == screenFrame }) ?? NSScreen.main {
+                return max(10, screenFrame.maxY - screen.visibleFrame.maxY + 6)
+            }
+            return 10
+        }()
 
-        var by = selectionRect.minY - bh - 8
-        if by < 10 {
-            by = min(bounds.height - bh - 10, selectionRect.maxY + 8)
+        let gap: CGFloat = 8
+        let reservedHeight: CGFloat = 76
+        let canPlaceBelow = (selectionRect.minY - reservedHeight - gap) >= bottomSafeMargin
+        let canPlaceAbove = (selectionRect.maxY + reservedHeight + gap) <= (bounds.height - topSafeMargin)
+        let placeAbove = !canPlaceBelow && canPlaceAbove
+
+        if toolbarState.isPlacedAbove != placeAbove {
+            toolbarState.isPlacedAbove = placeAbove
         }
-        actionBar.frame = NSRect(x: bx, y: by, width: bw, height: bh)
+
+        let measured = toolbarState.measuredSize
+        let fallbackW: CGFloat = (toolbarState.hasAnnotations || toolbarState.hasRedo) ? 580 : 525
+        let fallbackH: CGFloat = toolbarState.activeTool != .none ? 72 : 38
+        let bw = min(ceil(measured.width > 10 ? measured.width : fallbackW) + 2, max(320, bounds.width - 20))
+        let bh = ceil(max(measured.height > 10 ? measured.height : fallbackH, 36))
+
+        var bx = round(selectionRect.maxX - bw)
+        if bx < 10 { bx = max(10, round(selectionRect.minX)) }
+        if bx + bw > bounds.width - 10 { bx = max(10, round(bounds.width - bw - 10)) }
+
+        let by: CGFloat
+        if canPlaceBelow {
+            by = round(selectionRect.minY - bh - gap)
+        } else if canPlaceAbove {
+            by = round(selectionRect.maxY + gap)
+        } else {
+            by = round(bottomSafeMargin + 6)
+        }
+
+        actionBarContainer.frame = NSRect(x: bx, y: by, width: bw, height: bh)
     }
 
     private func handleCenters(for r: NSRect) -> [NSPoint] {
@@ -596,7 +1019,10 @@ private final class SnipasteOverlayView: NSView {
         NSPoint(x: max(0, min(bounds.width, pt.x)), y: max(0, min(bounds.height, pt.y)))
     }
 
-    private func cropSelectedImage() -> CapturedScreenImage? {
+    private func cropSelectedImage(includeAnnotations: Bool) -> CapturedScreenImage? {
+        if includeAnnotations {
+            commitInlineText()
+        }
         guard selectionRect.width >= 4, selectionRect.height >= 4 else { return nil }
         let imgW = CGFloat(frozenImage.width)
         let imgH = CGFloat(frozenImage.height)
@@ -618,30 +1044,41 @@ private final class SnipasteOverlayView: NSView {
             width: round(selectionRect.width),
             height: round(selectionRect.height)
         )
-        return DirectScreenCapturer.makeRetinaResult(from: cropped, screenRect: globalRect)
+        let base = DirectScreenCapturer.makeRetinaResult(from: cropped, screenRect: globalRect)
+        guard includeAnnotations, !annotations.isEmpty else { return base }
+
+        let mapped = annotations.map { $0.toImageAnnotation(in: selectionRect) }
+        let rendered = AnnotationCompositor.composite(annotations: mapped, onto: base.image)
+        let pngData: Data? = {
+            if let rep = rendered.representations.compactMap({ $0 as? NSBitmapImageRep }).max(by: { $0.pixelsWide < $1.pixelsWide }) {
+                return rep.representation(using: .png, properties: [:])
+            }
+            return base.pngData
+        }()
+        return CapturedScreenImage(image: rendered, pngData: pngData, screenRect: globalRect)
     }
 
-    @objc private func handlePinButton() {
-        guard let captured = cropSelectedImage() else { return }
+    func handlePinButton() {
+        guard let captured = cropSelectedImage(includeAnnotations: true) else { return }
         onPin?(captured)
     }
 
-    @objc private func handleCopyButton() {
-        guard let captured = cropSelectedImage() else { return }
+    func handleCopyButton() {
+        guard let captured = cropSelectedImage(includeAnnotations: true) else { return }
         onCopy?(captured)
     }
 
-    @objc private func handleOCRButton() {
-        guard let captured = cropSelectedImage() else { return }
+    func handleOCRButton() {
+        guard let captured = cropSelectedImage(includeAnnotations: false) else { return }
         onOCR?(captured)
     }
 
-    @objc private func handleSaveButton() {
-        guard let captured = cropSelectedImage() else { return }
+    func handleSaveButton() {
+        guard let captured = cropSelectedImage(includeAnnotations: true) else { return }
         onSave?(captured)
     }
 
-    @objc private func handleCancelButton() {
+    func handleCancelButton() {
         onCancel?()
     }
 }
@@ -755,10 +1192,298 @@ final class SnipasteOverlayController: NSObject, NSWindowDelegate {
         }
 
         win.contentView = view
+        win.setFrame(screen.frame, display: true)
+        win.onUndoAction = { [weak view] in view?.performUndo() }
+        win.onRedoAction = { [weak view] in view?.performRedo() }
+        win.onCopyAction = { [weak view] in view?.handleCopyButton() }
+        win.onSaveAction = { [weak view] in view?.handleSaveButton() }
         self.overlayWindow = win
 
         NSApp.activate(ignoringOtherApps: true)
         win.makeKeyAndOrderFront(nil)
         win.makeFirstResponder(view)
+    }
+}
+
+// MARK: - Unified Snipaste-Style Capture Toolbar (Direct Annotation + Actions)
+
+private final class CaptureActionBarView: NSView {
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .arrow)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        // Swallow stray clicks in padding/gaps so they don't reset the selection
+    }
+
+    override func mouseDragged(with event: NSEvent) {}
+    override func mouseUp(with event: NSEvent) {}
+}
+
+@MainActor
+private final class CaptureToolbarState: ObservableObject {
+    @Published var activeTool: AnnotationTool = .none
+    @Published var selectedColor: AnnotationColor = AnnotationColor.palette[0]
+    @Published var selectedStroke: AnnotationStrokeSize = .medium
+    @Published var selectedArrowStyle: ArrowStyle = .filled
+    @Published var hasAnnotations: Bool = false
+    @Published var hasRedo: Bool = false
+    @Published var isPlacedAbove: Bool = false
+
+    var measuredSize: CGSize = .zero
+
+    var onToolSelected: ((AnnotationTool) -> Void)?
+    var onStyleChanged: (() -> Void)?
+    var onUndo: (() -> Void)?
+    var onRedo: (() -> Void)?
+    var onClear: (() -> Void)?
+    var onPin: (() -> Void)?
+    var onOCR: (() -> Void)?
+    var onSave: (() -> Void)?
+    var onCancel: (() -> Void)?
+    var onCopy: (() -> Void)?
+    var onMeasuredSizeChanged: (() -> Void)?
+
+    func updateMeasuredSize(_ size: CGSize) {
+        guard size.width > 10, size.height > 10 else { return }
+        if abs(measuredSize.width - size.width) > 0.5 || abs(measuredSize.height - size.height) > 0.5 {
+            measuredSize = size
+            onMeasuredSizeChanged?()
+        }
+    }
+}
+
+private struct CaptureOverlayToolbarView: View {
+    @ObservedObject var state: CaptureToolbarState
+
+    private var drawingTools: [AnnotationTool] {
+        AnnotationTool.allCases.filter { $0 != .none }
+    }
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 5) {
+            if state.isPlacedAbove && state.activeTool != .none {
+                styleBarCapsule
+            }
+
+            mainBarCapsule
+
+            if !state.isPlacedAbove && state.activeTool != .none {
+                styleBarCapsule
+            }
+        }
+        .padding(2)
+        .fixedSize()
+        .background(
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { state.updateMeasuredSize(proxy.size) }
+                    .onChange(of: proxy.size) { state.updateMeasuredSize($0) }
+            }
+        )
+    }
+
+    private var mainBarCapsule: some View {
+        let t = L10n.shared.t
+        return HStack(spacing: 4) {
+            ForEach(drawingTools) { tool in
+                Button {
+                    state.onToolSelected?(tool)
+                } label: {
+                    Image(systemName: tool.iconName)
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(state.activeTool == tool ? Color.white : .white.opacity(0.84))
+                        .frame(width: 24, height: 24)
+                        .background(state.activeTool == tool ? Color.accentColor : Color.white.opacity(0.10))
+                        .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .help(tool.localizedLabel)
+            }
+
+            if state.hasAnnotations || state.hasRedo {
+                Divider().frame(height: 15).opacity(0.35)
+
+                Button {
+                    state.onUndo?()
+                } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                        .font(.system(size: 11))
+                        .foregroundStyle(state.hasAnnotations ? .white.opacity(0.92) : .white.opacity(0.32))
+                        .frame(width: 23, height: 24)
+                        .background(Color.white.opacity(0.10))
+                        .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .disabled(!state.hasAnnotations)
+                .help(t("撤销标注 (⌘Z)", "Undo (⌘Z)"))
+
+                if state.hasRedo {
+                    Button {
+                        state.onRedo?()
+                    } label: {
+                        Image(systemName: "arrow.uturn.forward")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.white.opacity(0.92))
+                            .frame(width: 23, height: 24)
+                            .background(Color.white.opacity(0.10))
+                            .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                    .help(t("重做标注 (⇧⌘Z)", "Redo (⇧⌘Z)"))
+                }
+            }
+
+            Divider().frame(height: 15).opacity(0.35)
+
+            actionPill(title: t("贴图", "Pin"), symbol: "pin.fill", primary: false) {
+                state.onPin?()
+            }
+            .help(t("贴到屏幕（支持缩放/半透明/继续标注）", "Pin to Screen"))
+
+            actionPill(title: "OCR", symbol: "text.viewfinder", primary: false) {
+                state.onOCR?()
+            }
+            .help(t("识别文字并复制 (离线 OCR)", "Extract Text (Offline OCR)"))
+
+            actionPill(title: t("保存", "Save"), symbol: "square.and.arrow.down", primary: false) {
+                state.onSave?()
+            }
+            .help(t("保存截图 (⌘S)", "Save Screenshot (⌘S)"))
+
+            Divider().frame(height: 15).opacity(0.35)
+
+            Button {
+                state.onCancel?()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white.opacity(0.88))
+                    .frame(width: 24, height: 24)
+                    .background(Color.white.opacity(0.12))
+                    .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .help(t("取消 (Esc)", "Cancel (Esc)"))
+
+            actionPill(title: t("复制", "Copy"), symbol: "doc.on.doc", primary: true) {
+                state.onCopy?()
+            }
+            .help(t("复制截图 (回车 / ⌘C)", "Copy Screenshot (Enter / ⌘C)"))
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(.ultraThinMaterial)
+        .background(Color.black.opacity(0.62))
+        .clipShape(Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.20), lineWidth: 0.7))
+    }
+
+    private func actionPill(title: String, symbol: String, primary: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol)
+                    .font(.system(size: 11, weight: primary ? .semibold : .medium))
+                Text(title)
+                    .font(.system(size: 11.5, weight: primary ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(.white)
+            .padding(.horizontal, 8)
+            .frame(height: 24)
+            .background(primary ? Color.accentColor : Color.white.opacity(0.13))
+            .clipShape(RoundedRectangle(cornerRadius: 5.5, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var styleBarCapsule: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 5) {
+                ForEach(AnnotationStrokeSize.allCases) { sz in
+                    Button {
+                        state.selectedStroke = sz
+                        state.onStyleChanged?()
+                    } label: {
+                        Circle()
+                            .fill(state.selectedStroke == sz ? Color.white : Color.white.opacity(0.45))
+                            .frame(width: sz.dotDiameter, height: sz.dotDiameter)
+                            .frame(width: 18, height: 18)
+                            .background(state.selectedStroke == sz ? Color.accentColor.opacity(0.7) : Color.clear)
+                            .clipShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(L10n.shared.t("粗细 / 字号", "Stroke / Font Size"))
+                }
+            }
+
+            if state.activeTool.usesColor {
+                Divider().frame(height: 12).opacity(0.35)
+                HStack(spacing: 5) {
+                    ForEach(AnnotationColor.palette) { c in
+                        Button {
+                            state.selectedColor = c
+                            state.onStyleChanged?()
+                        } label: {
+                            Circle()
+                                .fill(c.swiftUIColor)
+                                .frame(width: 13, height: 13)
+                                .overlay(
+                                    Circle()
+                                        .strokeBorder(
+                                            state.selectedColor == c ? Color.white : Color.white.opacity(0.3),
+                                            lineWidth: state.selectedColor == c ? 2.0 : 0.7
+                                        )
+                                )
+                                .scaleEffect(state.selectedColor == c ? 1.15 : 1.0)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+
+            if state.activeTool == .arrow || state.hasAnnotations {
+                Divider().frame(height: 12).opacity(0.35)
+                HStack(spacing: 5) {
+                    if state.activeTool == .arrow {
+                        ForEach(ArrowStyle.allCases) { style in
+                            Button {
+                                state.selectedArrowStyle = style
+                            } label: {
+                                Text(style.localizedName)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(state.selectedArrowStyle == style ? .white : .white.opacity(0.65))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2.5)
+                                    .background(state.selectedArrowStyle == style ? Color.accentColor : Color.white.opacity(0.08))
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    if state.hasAnnotations {
+                        Button {
+                            state.onClear?()
+                        } label: {
+                            Text(L10n.shared.t("清空", "Clear"))
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.white.opacity(0.85))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2.5)
+                                .background(Color.white.opacity(0.10))
+                                .clipShape(Capsule())
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 4)
+        .background(.ultraThinMaterial)
+        .background(Color.black.opacity(0.62))
+        .clipShape(Capsule())
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.18), lineWidth: 0.6))
     }
 }
